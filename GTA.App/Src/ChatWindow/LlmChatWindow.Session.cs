@@ -78,6 +78,7 @@ public partial class LlmChatWindow
                 Files           = new List<string>(p.Files),
                 ToolNamesToLoad = new List<string>(p.ToolNamesToLoad),
                 Timestamp       = p.Timestamp,
+                FromAutomation  = p.FromAutomation,
                 SequenceIndex   = p.SequenceIndex,
             })
             .ToList(),
@@ -90,11 +91,13 @@ public partial class LlmChatWindow
                 Usage          = r.Usage,
                 CostUsd        = r.CostUsd,
                 ElapsedSeconds = r.ElapsedSeconds,
+                DurationSeconds = r.DurationSeconds,
             })
             .ToList(),
-        Usage     = src.Usage,
-        ModelName = src.ModelName,
-        CostUsd   = src.CostUsd,
+        Usage       = src.Usage,
+        ModelName   = src.ModelName,
+        CostUsd     = src.CostUsd,
+        TurnEndedAt = src.TurnEndedAt,
     };
 
     /// <summary>Derive a forked session's sidebar title from its source, appending a " (fork)" marker exactly once (re-fork...</summary>

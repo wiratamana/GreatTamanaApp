@@ -24,6 +24,33 @@ namespace GTA.Core
         /// <summary>True when this call (or any call summed into this value) was sent with the 1-hour cache TTL (shown in the UI).</summary>
         public bool CacheTtl1h               { get; init; }
 
+        // ── Price that was fixed at the moment of each call ────────────────────────────────────
+        // WHY: a total (a whole turn, a Sub Agent with its Workers) is a SUM of many calls. Two things can not be
+        // recomputed from a sum: (1) the price tier, which depends on the prompt size of ONE call
+        // (see ModelPricing, "-over-100k" sections), and (2) the model, because Workers may run on a cheaper
+        // model than the chat that dispatched them. So every call is priced once, right after it ends
+        // (ModelPricing.WithCost), and the dollars are carried along in every sum.
+
+        /// <summary>USD of all calls summed into this value that were priced at their own model + tier (see <see cref="PricedTokens"/>).</summary>
+        public double CostUsd { get; init; }
+
+        /// <summary>
+        /// Tokens (input + output + cache write + cache read) of the calls that are already inside <see cref="CostUsd"/>.
+        /// 0 = nothing was priced at the call (old saved chat, unknown model): the cost is then computed from the model name.
+        /// </summary>
+        public long PricedTokens { get; init; }
+
+        /// <summary>All tokens of this value: input + output + cache write + cache read (the 1h write is part of the cache write).</summary>
+        public long AllTokens =>
+            (long)InputTokens + OutputTokens + CacheCreationInputTokens + CacheReadInputTokens;
+
+        /// <summary>
+        /// "Total Prompt Size" of the call = input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
+        /// It decides the price tier (for example claude-haiku-5-5 vs claude-haiku-5-5-over-100k). Only meaningful for ONE call.
+        /// </summary>
+        public long PromptTokens =>
+            (long)InputTokens + CacheReadInputTokens + CacheCreationInputTokens;
+
         /// <summary>Accumulate two usage snapshots (e.g. across agentic rounds).</summary>
         public static TokenUsage operator +(TokenUsage a, TokenUsage b) => new()
         {
@@ -33,6 +60,8 @@ namespace GTA.Core
             CacheCreation1hInputTokens = a.CacheCreation1hInputTokens + b.CacheCreation1hInputTokens,
             CacheReadInputTokens       = a.CacheReadInputTokens       + b.CacheReadInputTokens,
             CacheTtl1h                 = a.CacheTtl1h || b.CacheTtl1h,
+            CostUsd                    = a.CostUsd                    + b.CostUsd,
+            PricedTokens               = a.PricedTokens               + b.PricedTokens,
         };
     }
 }

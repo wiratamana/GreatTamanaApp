@@ -72,6 +72,7 @@ public sealed class PauseEntry
                     ["text"]      = p.Text,
                     ["files"]     = ToArray(p.Files),
                     ["tools"]     = ToArray(p.ToolNamesToLoad),
+                    ["source"]    = p.Source == InjectionSource.Automation ? "automation" : "user",
                 });
             }
             o["pending"] = pending;
@@ -115,6 +116,9 @@ public sealed class PauseEntry
                         Text            = po["text"]?.GetValue<string>() ?? string.Empty,
                         Files           = ToList(po["files"]),
                         ToolNamesToLoad = ToList(po["tools"]),
+                        Source          = po["source"]?.GetValue<string>() == "automation"
+                                              ? InjectionSource.Automation
+                                              : InjectionSource.User,
                     };
                     if (DateTimeOffset.TryParse(po["createdAt"]?.GetValue<string>(), out DateTimeOffset ca))
                         p.CreatedAt = ca;

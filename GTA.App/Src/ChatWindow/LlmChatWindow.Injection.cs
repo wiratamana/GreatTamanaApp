@@ -107,6 +107,7 @@ public partial class LlmChatWindow
             Text            = injection.Text,
             Files           = new List<string>(injection.Files),
             ToolNamesToLoad = new List<string>(injection.ToolNamesToLoad),
+            FromAutomation  = injection.Source == InjectionSource.Automation,
             SequenceIndex   = runtime.CurrentTurnSequence++,
         };
         runtime.CurrentTurnMessage?.PromptInjections.Add(display);
@@ -135,10 +136,15 @@ public partial class LlmChatWindow
             Opacity      = 0.92,
         };
 
+        // The label says clearly WHO wrote it: the real user (💉 Inject button) or the app's own Task automation.
+        string title = injection.FromAutomation
+            ? "⚙  Automated message from the Task system (NOT from the user)"
+            : "💉  Message from the USER (Inject button)";
+
         bool expanded = false;
         var toggleBtn = new Button
         {
-            Content             = "💉  Message injection from external source  ▶",
+            Content             = title + "  ▶",
             FontSize            = 11,
             FontFamily          = new FontFamily("Consolas, Courier New, monospace"),
             BorderThickness     = new Thickness(0),
@@ -147,9 +153,11 @@ public partial class LlmChatWindow
             Cursor              = new Cursor(StandardCursorType.Hand),
         };
         UiTheme.StyleLinkButton(toggleBtn, ColThinkLabel);
-        ToolTip.SetTip(toggleBtn,
-            "Text (and/or attached files / pre-loaded tools) the user injected into this " +
-            "running turn via the 💉 Inject popup, from outside this conversation");
+        ToolTip.SetTip(toggleBtn, injection.FromAutomation
+            ? "The app made this message itself (Task automation: restart_task / forward_report). A person did not type it. " +
+              "The AI is told the same."
+            : "Text (and/or attached files / pre-loaded tools) that YOU typed in the 💉 Inject window while this turn was running. " +
+              "The AI is told that it comes from the real user, not from automation.");
 
         var contentBorder = new Border
         {
@@ -168,9 +176,7 @@ public partial class LlmChatWindow
         {
             expanded                = !expanded;
             contentBorder.IsVisible = expanded;
-            toggleBtn.Content       = expanded
-                ? "💉  Message injection from external source  ▼"
-                : "💉  Message injection from external source  ▶";
+            toggleBtn.Content       = title + (expanded ? "  ▼" : "  ▶");
         };
 
         var wrapper = new StackPanel

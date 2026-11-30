@@ -84,10 +84,10 @@ public sealed partial class TeamsSessionClient : IDisposable
         {
             CookieContainer = new CookieContainer(),
             UseCookies = true,
-            UseProxy = true,
-            DefaultProxyCredentials = CredentialCache.DefaultCredentials,
         };
-        _http = new HttpClient(_handler) { Timeout = TimeSpan.FromSeconds(30) };
+        // Corporate proxy (Windows settings, used directly) + TLS 1.2 + retries + Teams host failover + one log line
+        // per HTTP call. See Common\CorporateNet.cs for the reasons.
+        _http = CorporateNet.CreateClient(_handler, _log, CorporateNet.TeamsHosts);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
         _http.DefaultRequestHeaders.Add("Accept-Language", "ja,en-US;q=0.9,en;q=0.8");
@@ -179,9 +179,13 @@ public sealed partial class TeamsSessionClient : IDisposable
             ["grant_type"] = "refresh_token",
             ["refresh_token"] = refreshToken,
         };
-        var resp = await _http.PostAsync(
-            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-            new FormUrlEncodedContent(fields));
+        // The Teams web client is a "Single-Page Application" client: Microsoft only redeems its refresh_token when the
+        // request has an Origin header (without it: AADSTS9002327, and the code fell back to a full password login every time).
+        var reqRefresh = new HttpRequestMessage(HttpMethod.Post, "https://login.microsoftonline.com/common/oauth2/v2.0/token")
+        { Content = new FormUrlEncodedContent(fields) };
+        reqRefresh.Headers.Referrer = new Uri("https://teams.microsoft.com/");
+        reqRefresh.Headers.Add("Origin", "https://teams.microsoft.com");
+        var resp = await _http.SendAsync(reqRefresh);
         string body = await resp.Content.ReadAsStringAsync();
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException($"refresh_token exchange failed (status {(int)resp.StatusCode}): {body}");
@@ -211,7 +215,7 @@ public sealed partial class TeamsSessionClient : IDisposable
         EnsureAadLoggedIn();
 
         Log("=== Teams bootstrap STEP A: POST /api/authsvc/v1.0/authz (AAD bearer -> skypeToken + region + service map) ===");
-        var reqAuthz = new HttpRequestMessage(HttpMethod.Post, "https://teams.microsoft.com/api/authsvc/v1.0/authz");
+        var reqAuthz = new HttpRequestMessage(HttpMethod.Post, "https://teams.microsoft.com/api/authsvc/v1.0/authz").Repeatable();
         reqAuthz.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         reqAuthz.Headers.Add("ms-teams-authz-type", "ExplicitLogin");
         reqAuthz.Headers.Add("x-ms-client-type", "web");
@@ -254,7 +258,7 @@ public sealed partial class TeamsSessionClient : IDisposable
         if (string.IsNullOrEmpty(_objectId))
             throw new InvalidOperationException("Cannot call cookiev2 -- no AAD object id (oid) known for the signed-in user.");
         string cookieV2Url = $"{(string.IsNullOrEmpty(middleTierBaseUrl) ? $"https://teams.microsoft.com/api/mt/{region}" : middleTierBaseUrl)}/beta/users/{_objectId}/cookiev2";
-        var reqCookie = new HttpRequestMessage(HttpMethod.Post, cookieV2Url);
+        var reqCookie = new HttpRequestMessage(HttpMethod.Post, cookieV2Url).Repeatable();
         reqCookie.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         reqCookie.Headers.Add("x-ms-client-caller", "imageAuthCookieSetupEM"); // matches the real captured header value verbatim
         reqCookie.Headers.Add("x-ms-client-type", "web");
@@ -287,6 +291,7 @@ public sealed partial class TeamsSessionClient : IDisposable
                 {
                     Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["skypetoken"] = skypeToken }),
                 };
+                reqSk.Repeatable();
                 reqSk.Headers.Add("Authorization", $"skype_token {skypeToken}");
                 reqSk.Headers.Add("Origin", "https://teams.microsoft.com");
                 reqSk.Headers.Referrer = new Uri("https://teams.microsoft.com/");
@@ -571,6 +576,7 @@ public sealed partial class TeamsSessionClient : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
         };
+        req.Repeatable(); // the body carries a fixed clientmessageid, so a repeat after a proxy reset is de-duplicated by the chat service
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _chatsvcAccessToken);
         req.Headers.Add("Accept", "application/json");
         req.Headers.Add("x-ms-client-type", "web");

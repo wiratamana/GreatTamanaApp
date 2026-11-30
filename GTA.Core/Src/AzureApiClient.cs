@@ -57,7 +57,8 @@ namespace GTA.Core
             bool              debug,
             IAgentLogger      logger,
             IStreamRenderer   renderer,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            string?           model = null)   // null = AppConfig.MODEL; ClaudeClient passes its own (Workers use the cheaper model)
         {
             logger.LastCallExceededContextLength = false;
 
@@ -92,7 +93,7 @@ namespace GTA.Core
                     // The body is STREAMED message by message into the request (no byte[] of the whole history, which
                     // for a chat with screenshots is tens of MB and sits in the Large Object Heap). The length is
                     // counted in a first pass that writes nothing, so the request still has a normal Content-Length.
-                    JsonObject payloadNode = BuildPayload(activeMessages, tools, systemPrompt, maxTokens, thinking, effort, eagerSent, ttl1hSent);
+                    JsonObject payloadNode = BuildPayload(activeMessages, tools, systemPrompt, maxTokens, thinking, effort, eagerSent, ttl1hSent, model);
                     long payloadBytes = MeasurePayload(payloadNode);
 
                     
@@ -123,7 +124,18 @@ namespace GTA.Core
                             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AppConfig.AZURE_KEY);
                             request.Headers.Add("anthropic-version", "2023-06-01");
                             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                            request.Content = new TimedJsonContent(payloadNode, payloadBytes, logger);
+                            // Timer plan for THIS attempt: connect / proxy-auth / TLS get HEADERS_TIMEOUT_SECONDS (armed above).
+                            // While the body is uploading, the timer is a STALL timer (reset after every slice that was written).
+                            // When the body is fully written, the server gets HEADERS_TIMEOUT_SECONDS to send its response headers.
+                            request.Content = new TimedJsonContent(payloadNode, payloadBytes, logger, uploadDone =>
+                            {
+                                try
+                                {
+                                    attemptCts.CancelAfter(TimeSpan.FromSeconds(
+                                        uploadDone ? AppConfig.HEADERS_TIMEOUT_SECONDS : AppConfig.UPLOAD_STALL_TIMEOUT_SECONDS));
+                                }
+                                catch (ObjectDisposedException) { /* attempt already finished */ }
+                            });
 
                             response = await client.SendAsync(
                                 request, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token);
@@ -393,8 +405,17 @@ namespace GTA.Core
         /// <summary>True after 3 rejected pings in a row: no more pings this run.</summary>
         public static bool KeepAliveDisabled => _keepAliveRejected;
 
+        /// <summary>True after the API rejected the 1-hour cache TTL once: the Gemini-wait 1h mode is not used any more this run.</summary>
+        public static bool OneHourTtlRejected => _ttl1hRejected;
+
         /// <summary>Reason of the last failed ping (null when the last ping was fine). Shown in the GUI.</summary>
         public static volatile string? LastKeepAliveError;
+
+        /// <summary>
+        /// True when the last failed ping was a temporary problem (network error, timeout, 408 / 429 / 5xx / 529), so trying
+        /// again at once makes sense. False for a real rejection (HTTP 4xx) or an unexpected error: trying again would only repeat it.
+        /// </summary>
+        public static volatile bool LastKeepAliveFailureTransient;
 
         /// <summary>
         /// CACHE KEEP-ALIVE ping. Used while a long tool (cmake, tests, CLI) runs, so the 5-minute prompt cache of the
@@ -413,10 +434,13 @@ namespace GTA.Core
             string            thinking,
             string            effort,
             IAgentLogger      logger,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            bool              forceOneHour = false,
+            string?           model = null)   // null = AppConfig.MODEL; must be the model of the calls whose cache this ping keeps warm
         {
             if (_keepAliveRejected) return null;
             LastKeepAliveError = null;   // so an old error is never shown for a ping that was not even sent
+            LastKeepAliveFailureTransient = false;   // same: a ping that is not sent must never look like "try again now"
             if (messages.Count < 2) return null;
             if (messages[messages.Count - 1]?["role"]?.GetValue<string>() != "assistant") return null;
 
@@ -449,99 +473,164 @@ namespace GTA.Core
                 lastUser[CachePinKey] = true;   // BuildPayload turns this into a real breakpoint and removes the key
             // else: no room. The ping is then the same request as a normal call. The last message is billed as plain input.
 
-            bool ttl1h = AppConfig.CACHE_TTL_1H && !_ttl1hRejected;
+            // forceOneHour: the Gemini-wait mode. Every breakpoint of THIS ping asks for 1 hour (the API wants all breakpoints
+            // of a request on the same TTL when 1h is used, see BuildPayload). The normal chat calls are not touched.
+            bool ttl1h = (forceOneHour || AppConfig.CACHE_TTL_1H) && !_ttl1hRejected;
             JsonObject pingPayload = BuildPayload(
-                snapshot, tools, systemPrompt, 16, thinking, effort, !_eagerStreamingRejected, ttl1h);
+                snapshot, tools, systemPrompt, 16, thinking, effort, !_eagerStreamingRejected, ttl1h, model);
 
-            try
+            string url       = AppConfig.AZURE_BASE.TrimEnd('/') + "/v1/messages";
+            long   pingBytes = MeasurePayload(pingPayload);
+
+            // A network hiccup must NOT cost the cache: the ping is retried IMMEDIATELY (no waiting), up to this many sends.
+            // (Real case: ONE failed ping + a 4-minute wait = the 5-minute cache expired and 139,699 tokens were written again.)
+            const int MaxPingSendAttempts = 3;
+            LastKeepAliveFailureTransient = false;
+
+            for (int sendAttempt = 1; sendAttempt <= MaxPingSendAttempts; sendAttempt++)
             {
-                string url = AppConfig.AZURE_BASE.TrimEnd('/') + "/v1/messages";
+                var    sw        = System.Diagnostics.Stopwatch.StartNew();
+                string failure   = "unknown error";
+                bool   retryNow  = false;   // worth an immediate new try: network error, 408, 5xx, 529 (overloaded)
+                bool   transient = false;   // the caller (CacheKeepAlive) may try again right away: retryNow, or 429
 
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(90));
-
-                using var request = new HttpRequestMessage(HttpMethod.Post, url);
-                request.Options.Set(LoggerOptionKey, logger);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AppConfig.AZURE_KEY);
-                request.Headers.Add("anthropic-version", "2023-06-01");
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                request.Content = new TimedJsonContent(pingPayload, MeasurePayload(pingPayload), null);
-
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                using HttpResponseMessage response = await _sharedProxyClient.Value.SendAsync(
-                    request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-
-                if (!response.IsSuccessStatusCode)
+                try
                 {
-                    string errBody = await response.Content.ReadAsStringAsync(cts.Token);
-                    int code = (int)response.StatusCode;
-                    // One bad ping (for example a conversation with too many breakpoints) must not kill keep-alive for
-                    // the whole run. Only 3 rejections in a row switch it off.
-                    if (code >= 400 && code < 500 && code != 408 && code != 429)
-                        _keepAliveRejectCount++;
-                    bool off = _keepAliveRejectCount >= 3;
-                    if (off) _keepAliveRejected = true;
-                    LastKeepAliveError = $"HTTP {code}: {TryExtractError(errBody)}";
-                    logger.LogWarning($"[cache keep-alive] ping failed: HTTP {code}: {TryExtractError(errBody)}" +
-                                      (off ? " — keep-alive is switched OFF for the rest of this run (3 rejections in a row)." : ""));
-                    return null;
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts.CancelAfter(TimeSpan.FromSeconds(90));
+
+                    using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                    request.Options.Set(LoggerOptionKey, logger);
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AppConfig.AZURE_KEY);
+                    request.Headers.Add("anthropic-version", "2023-06-01");
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                    request.Content = new TimedJsonContent(pingPayload, pingBytes, null);
+
+                    using HttpResponseMessage response = await _sharedProxyClient.Value.SendAsync(
+                        request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        string errBody = await response.Content.ReadAsStringAsync(cts.Token);
+                        int code = (int)response.StatusCode;
+
+                        retryNow  = code is 408 or 500 or 502 or 503 or 504 or 529;
+                        transient = retryNow || code == 429;
+
+                        // The API does not know the 1h TTL: remember it (same flag as the normal call), the caller falls back to
+                        // 5-minute pings. This is NOT a rejection of the ping itself, so it is not counted below.
+                        bool ttlRejected = ttl1h && code == 400 &&
+                                           (errBody.Contains("ttl", StringComparison.OrdinalIgnoreCase) ||
+                                            errBody.Contains("cache_control", StringComparison.OrdinalIgnoreCase));
+                        if (ttlRejected) _ttl1hRejected = true;
+
+                        // One bad ping (for example a conversation with too many breakpoints) must not kill keep-alive for
+                        // the whole run. Only 3 rejections in a row switch it off. (408 / 429 / 5xx are not rejections.)
+                        if (code >= 400 && code < 500 && !transient && !ttlRejected)
+                            _keepAliveRejectCount++;
+                        bool off = _keepAliveRejectCount >= 3;
+                        if (off) _keepAliveRejected = true;
+
+                        failure = (ttlRejected ? "the API rejected the 1-hour cache TTL (falling back to 5-minute pings): " : "") +
+                                  $"HTTP {code}: {TryExtractError(errBody)}" +
+                                  (off ? " — keep-alive is switched OFF for the rest of this run (3 rejections in a row)." : "");
+                    }
+                    else
+                    {
+                        _keepAliveRejectCount = 0;
+                        LastKeepAliveError    = null;
+                        string sse = await response.Content.ReadAsStringAsync(cts.Token);
+
+                        int inTok = 0, outTok = 0, write = 0, write1h = 0, read = 0;
+                        bool splitSeen = false;
+                        foreach (string rawLine in sse.Split('\n'))
+                        {
+                            string line = rawLine.Trim();
+                            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+
+                            JsonNode? ev;
+                            try { ev = JsonNode.Parse(line.Substring(5).Trim()); }
+                            catch { continue; }
+
+                            string? type = ev?["type"]?.GetValue<string>();
+                            if (type == "message_start")
+                            {
+                                JsonNode? u = ev?["message"]?["usage"];
+                                inTok   = u?["input_tokens"]?.GetValue<int>()                ?? 0;
+                                write   = u?["cache_creation_input_tokens"]?.GetValue<int>() ?? 0;
+                                read    = u?["cache_read_input_tokens"]?.GetValue<int>()     ?? 0;
+                                write1h = u?["cache_creation"]?["ephemeral_1h_input_tokens"]?.GetValue<int>() ?? 0;
+                                splitSeen = u?["cache_creation"] != null;
+                            }
+                            else if (type == "message_delta")
+                            {
+                                outTok = ev?["usage"]?["output_tokens"]?.GetValue<int>() ?? outTok;
+                            }
+                        }
+
+                        // Asked for 1h and the API gave no 5m/1h split: treat every write as 1h (same rule as the normal call).
+                        if (ttl1h && !splitSeen) write1h = write;
+                        write1h = Math.Clamp(write1h, 0, write);
+                        logger.LogInfo(
+                            $"[cache keep-alive] ping ok in {sw.Elapsed.TotalSeconds:F1}s" +
+                            (sendAttempt > 1 ? $" (after {sendAttempt - 1} immediate retr{(sendAttempt == 2 ? "y" : "ies")})" : "") +
+                            $" | read={read:N0} write={write:N0} uncached-in={inTok:N0} out={outTok:N0}" +
+                            (read == 0 ? " | WARNING: nothing was read from the cache — it was probably already expired" : ""));
+
+                        return new TokenUsage
+                        {
+                            InputTokens                = inTok,
+                            OutputTokens               = outTok,
+                            CacheCreationInputTokens   = write,
+                            CacheCreation1hInputTokens = write1h,
+                            CacheReadInputTokens       = read,
+                            CacheTtl1h                 = ttl1h && write1h > 0,
+                        };
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return null;   // tool finished (or the user cancelled) while the ping was in flight
+                }
+                catch (OperationCanceledException)
+                {
+                    // Not a cancel: the 90 s limit of this ping ran out. Before, this was treated like "tool finished" and
+                    // nothing was reported at all. No immediate re-send (another 90 s wait); the caller tries again.
+                    failure   = "the ping got no answer within 90 s (timeout)";
+                    retryNow  = false;
+                    transient = true;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException)
+                {
+                    failure   = "network error: " + DescribeExceptionChain(ex);
+                    retryNow  = true;
+                    transient = true;
+                }
+                catch (Exception ex)
+                {
+                    failure   = "unexpected error: " + DescribeExceptionChain(ex);
+                    retryNow  = false;
+                    transient = false;
                 }
 
-                _keepAliveRejectCount = 0;
-                LastKeepAliveError    = null;
-                string sse = await response.Content.ReadAsStringAsync(cts.Token);
-
-                int inTok = 0, outTok = 0, write = 0, write1h = 0, read = 0;
-                foreach (string rawLine in sse.Split('\n'))
+                // ── This send failed ───────────────────────────────────────────────
+                if (retryNow && sendAttempt < MaxPingSendAttempts)
                 {
-                    string line = rawLine.Trim();
-                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-
-                    JsonNode? ev;
-                    try { ev = JsonNode.Parse(line.Substring(5).Trim()); }
-                    catch { continue; }
-
-                    string? type = ev?["type"]?.GetValue<string>();
-                    if (type == "message_start")
-                    {
-                        JsonNode? u = ev?["message"]?["usage"];
-                        inTok   = u?["input_tokens"]?.GetValue<int>()                ?? 0;
-                        write   = u?["cache_creation_input_tokens"]?.GetValue<int>() ?? 0;
-                        read    = u?["cache_read_input_tokens"]?.GetValue<int>()     ?? 0;
-                        write1h = u?["cache_creation"]?["ephemeral_1h_input_tokens"]?.GetValue<int>() ?? 0;
-                    }
-                    else if (type == "message_delta")
-                    {
-                        outTok = ev?["usage"]?["output_tokens"]?.GetValue<int>() ?? outTok;
-                    }
+                    logger.LogWarning(
+                        $"[cache keep-alive] ping send {sendAttempt}/{MaxPingSendAttempts} failed after {sw.ElapsedMilliseconds} ms " +
+                        $"({failure}). Retrying immediately.");
+                    continue;
                 }
 
-                write1h = Math.Clamp(write1h, 0, write);
-                logger.LogInfo(
-                    $"[cache keep-alive] ping ok in {sw.Elapsed.TotalSeconds:F1}s | read={read:N0} write={write:N0} " +
-                    $"uncached-in={inTok:N0} out={outTok:N0}" +
-                    (read == 0 ? " | WARNING: nothing was read from the cache — it was probably already expired" : ""));
-
-                return new TokenUsage
-                {
-                    InputTokens                = inTok,
-                    OutputTokens               = outTok,
-                    CacheCreationInputTokens   = write,
-                    CacheCreation1hInputTokens = write1h,
-                    CacheReadInputTokens       = read,
-                    CacheTtl1h                 = ttl1h && write1h > 0,
-                };
-            }
-            catch (OperationCanceledException)
-            {
-                return null;   // tool finished (or the user cancelled) while the ping was in flight
-            }
-            catch (Exception ex)
-            {
-                LastKeepAliveError = ex.Message;
-                logger.LogWarning($"[cache keep-alive] ping failed: {ex.Message}");
+                string finalMessage =
+                    $"{failure} [send {sendAttempt}/{MaxPingSendAttempts}, {sw.ElapsedMilliseconds} ms, payload {pingBytes / 1024.0:F0} KB]";
+                LastKeepAliveError            = finalMessage;
+                LastKeepAliveFailureTransient = transient;
+                logger.LogWarning($"[cache keep-alive] ping failed: {finalMessage}");
                 return null;
             }
+
+            return null;
         }
 
         /// <summary>Assemble the full JSON request body for one API call.</summary>
@@ -553,7 +642,8 @@ namespace GTA.Core
             string    thinking,
             string    effort,
             bool      eagerToolStreaming = false,
-            bool      ttl1h              = false)
+            bool      ttl1h              = false,
+            string?   model              = null)   // null / empty = AppConfig.MODEL
         {
             // ── Clone so we never mutate the caller's live arrays ─────────────────
             JsonArray clonedMessages = activeMessages.DeepClone().AsArray();
@@ -617,7 +707,7 @@ namespace GTA.Core
             // ── Build the payload ─────────────────────────────────────────────────
             var payload = new JsonObject
             {
-                ["model"]      = AppConfig.MODEL,
+                ["model"]      = string.IsNullOrWhiteSpace(model) ? AppConfig.MODEL : model,
                 ["max_tokens"] = maxTokens,
                 ["system"]     = systemBlock,
                 ["messages"]   = clonedMessages,
@@ -863,18 +953,28 @@ namespace GTA.Core
             return total;
         }
 
-        /// <summary>The JSON request body, streamed straight into the connection (see PayloadChunks).</summary>
+        /// <summary>
+        /// The JSON request body, streamed straight into the connection (see PayloadChunks).
+        /// It reports its progress, so the caller can use a STALL timeout for the upload (no byte moved for N seconds)
+        /// and NOT one fixed timeout for the whole upload. A fixed timeout breaks on a big history (50+ MB of screenshots)
+        /// over a slow proxy: the upload is still running fine, the timer kills it, and every retry does the same.
+        /// </summary>
         private sealed class TimedJsonContent : HttpContent
         {
-            private readonly JsonObject   _payload;
-            private readonly long         _length;
-            private readonly IAgentLogger? _logger;
+            // Write in slices, so the progress callback runs often (one message with an image can be many MB).
+            private const int WriteSliceBytes = 256 * 1024;
 
-            public TimedJsonContent(JsonObject payload, long length, IAgentLogger? logger)
+            private readonly JsonObject        _payload;
+            private readonly long              _length;
+            private readonly IAgentLogger?     _logger;
+            private readonly Action<bool>?     _onProgress;   // argument: true = the whole body was written
+
+            public TimedJsonContent(JsonObject payload, long length, IAgentLogger? logger, Action<bool>? onProgress = null)
             {
-                _payload = payload;
-                _length  = length;
-                _logger  = logger;
+                _payload    = payload;
+                _length     = length;
+                _logger     = logger;
+                _onProgress = onProgress;
                 Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             }
 
@@ -891,22 +991,50 @@ namespace GTA.Core
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 _logger?.LogInfo($"[UploadTiming] Writing request body ({_length / 1024.0:F1} KB) to the wire...");
+                long written = 0;
                 try
                 {
                     var buf = new ArrayBufferWriter<byte>(64 * 1024);
                     foreach (ReadOnlyMemory<byte> chunk in PayloadChunks(_payload, buf))
                     {
-                        await stream.WriteAsync(chunk, cancellationToken);
+                        ReadOnlyMemory<byte> rest = chunk;
+                        while (rest.Length > 0)
+                        {
+                            int n = Math.Min(rest.Length, WriteSliceBytes);
+                            await stream.WriteAsync(rest.Slice(0, n), cancellationToken);
+                            rest     = rest.Slice(n);
+                            written += n;
+                            _onProgress?.Invoke(false);
+                        }
                         buf.Clear();
                     }
+                    _onProgress?.Invoke(true);
                     _logger?.LogInfo($"[UploadTiming] Body upload finished in {sw.Elapsed.TotalMilliseconds:F0}ms ({_length / 1024.0:F1} KB).");
                 }
                 catch (Exception ex)
                 {
-                    _logger?.LogInfo($"[UploadTiming] Body upload FAILED after {sw.Elapsed.TotalMilliseconds:F0}ms: {ex.Message}");
+                    _logger?.LogInfo($"[UploadTiming] Body upload FAILED after {sw.Elapsed.TotalMilliseconds:F0}ms, " +
+                                     $"{written / 1024.0:F1} of {_length / 1024.0:F1} KB written: {ex.Message}");
                     throw;
                 }
             }
+        }
+
+        /// <summary>
+        /// The WHOLE exception chain in one line: "HttpRequestException: An error occurred ... → IOException: ... → SocketException: ... [SocketError=ConnectionReset]".
+        /// ex.Message alone is useless for a network error ("An error occurred while sending the request."): the real cause is in the inner exceptions.
+        /// </summary>
+        private static string DescribeExceptionChain(Exception ex)
+        {
+            var sb    = new StringBuilder();
+            int depth = 0;
+            for (Exception? e = ex; e != null && depth < 6; e = e.InnerException, depth++)
+            {
+                if (depth > 0) sb.Append(" → ");
+                sb.Append(e.GetType().Name).Append(": ").Append(e.Message);
+                if (e is SocketException se) sb.Append($" [SocketError={se.SocketErrorCode}]");
+            }
+            return sb.ToString();
         }
 
         /// <summary>Extract the human-readable error message from an Anthropic API error body.</summary>

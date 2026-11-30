@@ -83,7 +83,8 @@ public partial class LlmChatWindow
     {
         string time = FormatSessionTime(session.LastModifiedAt);
 
-        if (session.ParentSessionId != null) return "Sub agent  ·  " + time;
+        if (session.ParentSessionId != null)
+            return ((session.Title ?? string.Empty).StartsWith(WorkerTitlePrefix, StringComparison.Ordinal) ? "Worker  ·  " : "Sub agent  ·  ") + time;
         if (session.ParentTaskId    != null) return "Task step  ·  " + time;
         if (session.IsTask)                  return "Task  ·  " + time;
         return time;
@@ -104,13 +105,15 @@ public partial class LlmChatWindow
         if (!_sidebarRows.TryGetValue(session.Id, out var refs)) return;
 
         // Paused: the chat / Task itself, its step chat, or a Sub Agent below it (they are paused through their parent).
+        // A Sub Agent that is only INTERRUPTED (not running) is NOT paused: the pause ignores it.
         var pauseOwner = ResolvePauseOwner(session);
         bool inPause   = session.IsPaused ||
-                         (session.ParentSessionId != null && pauseOwner.IsPaused &&
-                          (session.Runtime.IsProcessing || session.TurnInProgress));
+                         (session.ParentSessionId != null && pauseOwner.IsPaused && IsSubAgentInPause(session));
         if (inPause)
         {
-            bool settled = IsPauseSettled(pauseOwner);   // true = saved, safe to close. false = still finishing the round.
+            // true = saved, safe to close. false = still finishing the round. A parallel Sub Agent that already holds
+            // shows PAUSED at once, it does not wait for its siblings.
+            bool settled = IsPauseSettled(pauseOwner) || (session.ParentSessionId != null && IsSubAgentHeld(session));
             ApplyBadge(refs.Badge, refs.BadgeText, settled ? "⏸ PAUSED" : "⏳ PAUSING…", BadgeWarn);
             return;
         }

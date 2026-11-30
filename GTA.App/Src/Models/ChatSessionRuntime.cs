@@ -43,6 +43,12 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
 
     public bool LastTurnHadError { get; set; } = false;
 
+    /// <summary>
+    /// The "✗ ..." status line(s) the last turn wrote (e.g. "✗ Azure 401 ..."). Reset when a turn starts. Many errors are handled
+    /// inside the agent loop and never set <see cref="LastTurnHadError"/>, so the remote API needs this text to report "error".
+    /// </summary>
+    public string? LastTurnErrorText { get; set; } = null;
+
     public TextBlock? TaskStatusLabel { get; set; } = null;
 
     public List<TextBlock>? TaskStepBadges { get; set; } = null;
@@ -98,6 +104,13 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
 
     /// <summary>Tools the USER picked (Preload Tools). Sent on every turn of this chat. Saved to disk with the chat.</summary>
     public HashSet<string> PreloadedToolNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Effort chosen for the Task step that runs in THIS chat (set by the Task loop just before the step starts).
+    /// It stays on the step's chat, so a pause/resume and later replies in that chat use the same effort.
+    /// null = use the agent's own effort. Applied on Claude models ONLY (see RunLlmAsync).
+    /// </summary>
+    public string? TaskStepEffort { get; set; } = null;
 
     /// <summary>
     /// Tools the AI loaded by itself with load_tools during a turn. Before, they vanished on the next message,
@@ -217,6 +230,25 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
         RaiseInjectionQueueChanged();
         return drained;
     }
+    /// <summary>
+    /// A running Sub Agent of this session asks for the messages it did not get yet. The messages are NOT removed: the main
+    /// agent still takes them at its own next round (see DrainPending). Each message goes to one Sub Agent only once.
+    /// </summary>
+    public List<PendingInjection> TakeBroadcastCopies(string subAgentId)
+    {
+        var copies = new List<PendingInjection>();
+        lock (_injectionLock)
+        {
+            foreach (var p in _pendingInjections)
+            {
+                if (p.Source != InjectionSource.User) continue;           // automation messages are for the main agent only
+                if (!p.DeliveredToSubAgents.Add(subAgentId)) continue;   // this Sub Agent already got it
+                copies.Add(p.Clone());
+            }
+        }
+        // Not raised: nothing changed for the queue window (the message is still waiting for the main agent).
+        return copies;
+    }
 
     // ── Pause ─────────────────────────────────────────────────────────────
     // Two DIFFERENT things (never mix them up):
@@ -268,7 +300,26 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
     /// <summary>The round the main loop is about to start / is running. A resume continues from it.</summary>
     public int NextRound => Volatile.Read(ref _nextRound);
 
-    public void OnRoundFence(int nextRound) => Volatile.Write(ref _nextRound, nextRound);
+    public void OnRoundFence(int nextRound)
+    {
+        Volatile.Write(ref _nextRound, nextRound);
+        Volatile.Write(ref _lastFenceUtcTicks, DateTime.UtcNow.Ticks);
+    }
+
+    private long _lastFenceUtcTicks = 0;
+
+    /// <summary>
+    /// When the main loop last reached the end of a round (the fence, BEFORE it waits for a pause): the previous round is
+    /// finished at that moment. Null before the first fence. Written by the loop thread, read by the UI thread.
+    /// </summary>
+    public DateTimeOffset? LastRoundFenceAt
+    {
+        get
+        {
+            long t = Volatile.Read(ref _lastFenceUtcTicks);
+            return t == 0 ? null : new DateTimeOffset(t, TimeSpan.Zero).ToLocalTime();
+        }
+    }
 
     private volatile bool _atMainFence = false;
 
@@ -358,6 +409,12 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
     /// </summary>
     public Dictionary<string, StackPanel> ToolProgressPanels { get; } = new();
 
+    /// <summary>
+    /// Tool id -> the card (header + body) of a LIVE generic tool call, so the host can mark a Sub Agent / Gemini call
+    /// as "queued" while it waits for a free parallel slot. UI thread only.
+    /// </summary>
+    internal Dictionary<string, ToolCallSection> ToolSections { get; } = new();
+
     /// <summary>Parameters sub-panel of the most-recently created tool widget.</summary>
     public StackPanel? CurrentToolParamsPanel { get; set; } = null;
 
@@ -408,6 +465,7 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
         Cts                     = null;
         PendingToolResults.Clear();
         ToolProgressPanels.Clear();
+        ToolSections.Clear();
         PendingToolRecords.Clear();
         CurrentTurnArchive      = null;
         CurrentTurnSequence     = 0;

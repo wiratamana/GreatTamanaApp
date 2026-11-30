@@ -20,6 +20,10 @@ internal sealed class ThinkingSection
     private const double LiveMaxHeight = 150;
     private const double OpenMaxHeight = 320;
 
+    // Thought text (body) and one-line gist (header): light lavender-grey, clearly readable on the dark purple background.
+    private static readonly SolidColorBrush TextBrush    = new(Color.FromRgb(214, 210, 236));
+    private static readonly SolidColorBrush SummaryBrush = new(Color.FromRgb(196, 190, 224));
+
     private static readonly Color Accent   = Color.FromRgb(170, 140, 235);
     private static readonly Color AccentHi = Color.FromRgb(205, 190, 255);
     private static readonly Color BaseBg   = Color.FromRgb(36, 31, 60);
@@ -58,13 +62,14 @@ internal sealed class ThinkingSection
         _tb   = thinkingTb;
         _live = live;
 
-        // ── Text style (compact, calm) ───────────────────────────────────────
+        // ── Text style (compact, calm — but easy to read on the dark background) ──
         _tb.FontSize     = 11.5;
         _tb.LineHeight   = 17;
         _tb.Opacity      = 1;
-        _tb.Foreground   = new SolidColorBrush(Color.FromRgb(150, 145, 178));
+        _tb.Foreground   = TextBrush;
         _tb.TextWrapping = TextWrapping.Wrap;
         _tb.Margin       = new Thickness(0, 0, 10, 0);
+        if (!live) TrimWhitespace();   // a replayed thought is complete: no empty lines at the end
 
         // ── Header cells (same layout as ToolCallSection) ────────────────────
         _statusBrush = new SolidColorBrush(Accent);
@@ -109,8 +114,7 @@ internal sealed class ThinkingSection
             Text              = live ? "" : Snippet(_tb.Text, tail: false),
             FontSize          = 11,
             FontFamily        = new FontFamily("Consolas, Courier New, monospace"),
-            Foreground        = LlmChatWindow.ColMuted,
-            Opacity           = 0.8,
+            Foreground        = SummaryBrush,
             FontStyle         = FontStyle.Italic,
             TextTrimming      = TextTrimming.CharacterEllipsis,
             MaxLines          = 1,
@@ -249,6 +253,7 @@ internal sealed class ThinkingSection
         _statusBrush.Color = Accent;
         _header.Background = _flatBg;
         _barBrush.Color   = Color.FromArgb(90, Accent.R, Accent.G, Accent.B);
+        TrimWhitespace();   // no empty lines at the end of the finished thought
         _summary.Text     = Snippet(_tb.Text, tail: false);
         if (secs >= 0.1)
         {
@@ -318,6 +323,17 @@ internal sealed class ThinkingSection
             if (_live) _stickTicks = 3;
             _foldTimer = FoldAnimator.Open(_body);
         }
+    }
+
+    /// <summary>Removes blank lines / spaces at the start and end of the thought, so the box fits the text tightly.</summary>
+    private void TrimWhitespace()
+    {
+        string? t = _tb.Text;
+        if (string.IsNullOrEmpty(t)) return;
+
+        string trimmed = t.Trim();
+        if (trimmed.Length != t.Length && trimmed.Length > 0)
+            _tb.Text = trimmed;
     }
 
     private void CancelFold()

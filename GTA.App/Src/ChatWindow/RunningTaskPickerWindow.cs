@@ -189,9 +189,9 @@ public sealed class RunningTaskPickerWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            int    current   = session.Runtime.TaskCurrentUnitIndex;
+            int    current   = _owner.GetRunningTaskStepIndex(session);
             int    total     = session.TaskUnits.Count;
-            string stepInfo  = total > 0 ? $"Step {current + 1}/{total}" : "Running";
+            string stepInfo  = total > 0 && current >= 0 ? $"Step {current + 1}/{total}" : "Running";
 
             var subLabel = new TextBlock
             {

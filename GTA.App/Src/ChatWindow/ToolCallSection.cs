@@ -19,6 +19,7 @@ internal sealed class ToolCallSection
     private static readonly FontFamily Mono = new("Consolas, Courier New, monospace");
 
     private readonly bool    _isDispatch;
+    private readonly bool    _isShrink;   // context_shrink: the "context was shrunk" marker (own amber look)
     private readonly Color   _accent;
     private readonly Color   _baseBg;
     private readonly Color   _hotBg;
@@ -40,6 +41,7 @@ internal sealed class ToolCallSection
     private Action? _pendingAfterFold;
     private bool _live;
     private bool _running;
+    private bool _queued;   // waiting for a free parallel slot: no timer runs (see SetQueued)
     private bool _expanded;
     private bool _userToggled;
 
@@ -57,6 +59,8 @@ internal sealed class ToolCallSection
 
     /// <summary>Name of the tool this section shows.</summary>
     public string ToolName { get; }
+    /// <summary>The tools that start a Sub Agent session (own look): dispatch_sub_agent and summon_gemini.</summary>
+    internal static bool IsSubAgentTool(string? toolName) => toolName is "dispatch_sub_agent" or "summon_gemini";
 
     /// <summary>The parameters (JSON) given in SetParams — needed to rebuild a released body.</summary>
     public string? InputJson { get; private set; }
@@ -81,14 +85,17 @@ internal sealed class ToolCallSection
     public ToolCallSection(string toolName, Control? bodyContent, Action<bool>? onToggle, bool live)
     {
         ToolName    = toolName;
-        _isDispatch = toolName == "dispatch_sub_agent";
+        _isDispatch = IsSubAgentTool(toolName);
+        _isShrink   = toolName == "context_shrink";
+        bool isGemini = toolName == "summon_gemini";
         _onToggle   = onToggle;
         _live       = live;
         _expanded   = live;
 
-        _accent = _isDispatch ? Color.FromRgb(170, 140, 235) : Color.FromRgb(115, 165, 225);
-        _baseBg = _isDispatch ? Color.FromRgb(36, 31, 60)    : Color.FromRgb(27, 31, 46);
-        _hotBg  = _isDispatch ? Color.FromRgb(56, 46, 92)    : Color.FromRgb(38, 50, 78);
+        // Sub Agent = violet. Gemini = Google blue, so the two are told apart at a glance.
+        _accent = _isShrink ? Color.FromRgb(240, 190, 95) : isGemini ? Color.FromRgb(105, 190, 235) : _isDispatch ? Color.FromRgb(170, 140, 235) : Color.FromRgb(115, 165, 225);
+        _baseBg = _isShrink ? Color.FromRgb(48, 38, 20)   : isGemini ? Color.FromRgb(24, 40, 52)    : _isDispatch ? Color.FromRgb(36, 31, 60)    : Color.FromRgb(27, 31, 46);
+        _hotBg  = _isShrink ? Color.FromRgb(78, 60, 28)   : isGemini ? Color.FromRgb(36, 66, 86)    : _isDispatch ? Color.FromRgb(56, 46, 92)    : Color.FromRgb(38, 50, 78);
 
         // ── Header cells ─────────────────────────────────────────────────────
         _status = new TextBlock
@@ -109,14 +116,14 @@ internal sealed class ToolCallSection
         };
         nameRow.Children.Add(new TextBlock
         {
-            Text = _isDispatch ? "🤖" : "🔧", FontSize = 11, VerticalAlignment = VerticalAlignment.Center,
+            Text = _isShrink ? "✂" : isGemini ? "✨" : _isDispatch ? "🤖" : "🔧", FontSize = 11, VerticalAlignment = VerticalAlignment.Center,
             Foreground = new SolidColorBrush(_accent),   // mono glyph fallback would be black on the dark header
         });
         nameRow.Children.Add(new TextBlock
         {
-            Text              = _isDispatch ? "Sub Agent" : toolName,
+            Text              = _isShrink ? "Context shrink" : isGemini ? "Gemini" : _isDispatch ? "Sub Agent" : toolName,
             FontSize          = 11,
-            FontFamily        = _isDispatch ? FontFamily.Default : Mono,
+            FontFamily        = (_isDispatch || _isShrink) ? FontFamily.Default : Mono,
             FontWeight        = FontWeight.SemiBold,
             Foreground        = new SolidColorBrush(_accent),
             VerticalAlignment = VerticalAlignment.Center,
@@ -124,7 +131,7 @@ internal sealed class ToolCallSection
         if (_isDispatch)
             nameRow.Children.Add(new TextBlock
             {
-                Text              = "dispatch_sub_agent",
+                Text              = toolName,
                 FontSize          = 10,
                 FontFamily        = Mono,
                 Foreground        = LlmChatWindow.ColMuted,
@@ -252,13 +259,42 @@ internal sealed class ToolCallSection
     public void SetParams(string? inputJson)
     {
         InputJson = inputJson;
-        _summary.Text = PickSummary(inputJson) ?? "";
+        _summary.Text = _isShrink ? "writing the handover — the history will be replaced" : (PickSummary(inputJson) ?? "");
         if (_live)
         {
             _running = true;
             _sw.Restart();
-            _time.Text      = "0.0s";
+            if (!_queued)
+                _time.Text = "0.0s";
             _time.IsVisible = true;
+        }
+    }
+
+    /// <summary>
+    /// A parallel Sub Agent / Gemini call has no free slot yet (queued = true): the header shows "⏳ queued" and no timer
+    /// runs. When it gets a slot (queued = false) the timer starts from 0, so it shows the real RUN time, not the wait.
+    /// </summary>
+    public void SetQueued(bool queued)
+    {
+        if (!_live) return;
+        _queued = queued;
+
+        if (queued)
+        {
+            _status.Text       = "⏳";
+            _status.FontSize   = 11;
+            _time.Text         = "⏳ queued";
+            _time.Foreground   = new SolidColorBrush(Color.FromRgb(230, 180, 90));
+            _time.IsVisible    = true;
+        }
+        else
+        {
+            _status.Text       = "●";
+            _status.FontSize   = 10;
+            _time.Foreground   = LlmChatWindow.ColMuted;
+            _sw.Restart();
+            _time.Text         = "0.0s";
+            _time.IsVisible    = true;
         }
     }
 
@@ -271,6 +307,16 @@ internal sealed class ToolCallSection
         _live = false;
         _sw.Stop();
         _pulse.Stop();
+
+        // Ended while still queued (STOP before it got a slot): it never ran, so there is no run time to show.
+        if (_queued)
+        {
+            _queued          = false;
+            _running         = false;
+            _status.FontSize = 10;
+            _time.Foreground = LlmChatWindow.ColMuted;
+        }
+
         ShowDone(result, _running ? _sw.Elapsed : null);
         _running = false;
 
@@ -301,6 +347,15 @@ internal sealed class ToolCallSection
 
         _header.Background = new SolidColorBrush(_baseBg);
 
+        // The result of a shrink starts with "✂ Context shrunk: 768,411 → ~4,100 tokens. Continuing from round 217 ...":
+        // its first sentence is the marker the user reads in the collapsed header. (Also for a reloaded chat.)
+        if (_isShrink && !string.IsNullOrWhiteSpace(result))
+        {
+            string firstLine = result.Trim().Split('\n')[0].Trim();
+            int cut = firstLine.IndexOf(" with a fresh history", StringComparison.Ordinal);
+            _summary.Text = cut > 0 ? firstLine[..cut] : firstLine;
+        }
+
         if (duration.HasValue && duration.Value.TotalSeconds >= 0.05)
         {
             _time.Text      = FormatTime(duration.Value.TotalSeconds);
@@ -318,7 +373,7 @@ internal sealed class ToolCallSection
         double s = 0.5 + 0.5 * Math.Sin(t * 5.0);
         _status.Opacity = 0.35 + 0.65 * s;
 
-        if (_running)
+        if (_running && !_queued)
             _time.Text = FormatTime(t);
 
         // light sweep: position runs from -0.25 to 1.25 every 1.8 s

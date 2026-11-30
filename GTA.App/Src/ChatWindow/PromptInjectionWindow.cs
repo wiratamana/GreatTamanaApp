@@ -95,7 +95,9 @@ public sealed class PromptInjectionWindow : Window
         var subtitle = new TextBlock
         {
             Text = "Messages here are NOT sent yet. The AI receives them, in this order, at the start " +
-                   "of its next round. You can still edit, reorder or remove them until then.",
+                   "of its next round. You can still edit, reorder or remove them until then. " +
+                   "The AI is told that these messages come from YOU (a real person), not from automation. " +
+                   "Running Sub Agents also get a copy at their next round. A copy that a Sub Agent already took can not be edited or recalled.",
             FontSize     = 11,
             Foreground   = LlmChatWindow.ColMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -458,7 +460,7 @@ public sealed class PromptInjectionWindow : Window
         else if (_runtime.ActiveSubAgentCount > 0)
             _statusText.Text = hold
                 ? "🤖  A Sub Agent is running. It will wait before its next round, and the main AI waits after it."
-                : "🤖  A Sub Agent is running. Messages go to the main AI after it reports back.";
+                : "🤖  A Sub Agent is running. It gets a copy of your message at its next round. The main AI gets it after the Sub Agent reports back.";
         else if (hold)
             _statusText.Text = "⏳  The AI is finishing its current round, then it will wait.";
         else

@@ -18,8 +18,8 @@ internal static class TeamsSession
 
     private static TeamsSessionClient? _client;
 
-    private static Action<string>? _logger =
-        msg => Console.Error.WriteLine($"[teams] {msg}");
+    // Pretty log lines ("▌ step", "✔ ok", "→ HTTP call", "↻ retry", ...) -> logs\session_*.log (+ stderr). See Common\CorporateNet.cs.
+    private static Action<string>? _logger = GTA.Tools.Impl.Common.PrettyLog.Sink("teams");
 
     public static void SetLogger(Action<string>? logger) => _logger = logger;
 

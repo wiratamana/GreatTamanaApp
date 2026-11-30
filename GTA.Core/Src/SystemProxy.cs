@@ -49,6 +49,115 @@ namespace GTA.Core
                 return null;
             }
         }
+
+        /// <summary>
+        /// Parallel TCP connect race for <see cref="SocketsHttpHandler.ConnectCallback"/>.
+        /// On the corporate proxy, individual TCP SYNs randomly stall for tens of seconds; launching a backup socket
+        /// every 1.0s until the first one connects (and cancelling the losers) keeps new connections fast (~1s) instead
+        /// of burning 20-90s and letting upstream prompt caches expire. Also enables OS-level TCP keep-alive probes so
+        /// stateful proxies/firewalls do not silently drop an idle CONNECT tunnel during multi-minute tool runs.
+        /// </summary>
+        public static async ValueTask<Stream> RaceConnectAsync(
+            DnsEndPoint       endpoint,
+            CancellationToken ct,
+            IAgentLogger?     logger = null)
+        {
+            var raceClock = Stopwatch.StartNew();
+            using var loserCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+            var inFlight = new List<Task<Socket>>();
+            int launched = 0;
+
+            Task<Socket> LaunchAttempt()
+            {
+                int n = ++launched;
+                return ConnectOnceAsync(endpoint, n, raceClock, logger, loserCts.Token);
+            }
+
+            try
+            {
+                inFlight.Add(LaunchAttempt());
+
+                while (true)
+                {
+                    var oneSecondTick = Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    Task finished = await Task.WhenAny(inFlight.Cast<Task>().Append(oneSecondTick)).ConfigureAwait(false);
+
+                    if (ReferenceEquals(finished, oneSecondTick))
+                    {
+                        inFlight.Add(LaunchAttempt());
+                        continue;
+                    }
+
+                    var completed = (Task<Socket>)finished;
+                    inFlight.Remove(completed);
+
+                    if (completed.Status == TaskStatus.RanToCompletion)
+                    {
+                        Socket winner = completed.Result;
+                        loserCts.Cancel();
+                        ObserveAndDiscard(inFlight);
+                        return new NetworkStream(winner, ownsSocket: true);
+                    }
+
+                    _ = completed.Exception;
+                    if (inFlight.Count == 0)
+                    {
+                        await Task.Delay(200, ct).ConfigureAwait(false);
+                        inFlight.Add(LaunchAttempt());
+                    }
+                }
+            }
+            finally
+            {
+                loserCts.Cancel();
+                ObserveAndDiscard(inFlight);
+            }
+        }
+
+        private static async Task<Socket> ConnectOnceAsync(
+            DnsEndPoint       endpoint,
+            int               attemptNumber,
+            Stopwatch         raceClock,
+            IAgentLogger?     logger,
+            CancellationToken ct)
+        {
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10);
+                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+            }
+            catch { /* best effort across OS versions */ }
+
+            try
+            {
+                await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
+                if (attemptNumber > 1)
+                    SessionFileLogger.LogVerbose("ConnectRace",
+                        $"attempt #{attemptNumber} to {endpoint} won at t={raceClock.Elapsed.TotalSeconds:F1}s");
+                return socket;
+            }
+            catch (OperationCanceledException)
+            {
+                socket.Dispose();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger?.LogInfo($"[ConnectRace] attempt #{attemptNumber} to {endpoint} failed: {ex.Message}");
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        private static void ObserveAndDiscard(IEnumerable<Task> tasks)
+        {
+            foreach (Task t in tasks)
+                _ = t.ContinueWith(static x => { _ = x.Exception; }, TaskContinuationOptions.ExecuteSynchronously);
+        }
     }
 
     /// <summary>

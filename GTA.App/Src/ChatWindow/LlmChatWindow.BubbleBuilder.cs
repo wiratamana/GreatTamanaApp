@@ -172,7 +172,7 @@ public partial class LlmChatWindow
             if (message.Usage.HasValue && !stillPaused)
             {
                 contentPanel.Children.Add(BuildTokenUsageRow(
-                    message.Usage.Value, isFinal: true, message.CostUsd));
+                    message.Usage.Value, isFinal: true, message.CostUsd, message));
             }
 
             // A resume continues in THIS bubble: remember its content panel (see AttachToPausedTurnBubble).
@@ -488,18 +488,33 @@ public partial class LlmChatWindow
 
         var panel = new StackPanel { Spacing = 5, MaxWidth = ContentMaxWidth };
 
-        string head = $"Round {round.Round}";
-        if (round.ElapsedSeconds.HasValue)
-            head += $"  ·  {round.ElapsedSeconds.Value:F1}s";
+        // Line 1: round number + when it started (yy-MM-dd HH:mm).
+        string head = $"Round {round.Round}  ·  {FormatStamp(round.Timestamp)}";
         if (round.Usage?.CacheTtl1h == true)
             head += "  ·  cache TTL 1h";
         panel.Children.Add(new TextBlock
         {
-            Text       = head,
-            FontSize   = 11,
-            FontFamily = new FontFamily("Consolas, Courier New, monospace"),
-            Foreground = ColText,
-            FontWeight = FontWeight.SemiBold,
+            Text         = head,
+            FontSize     = 11,
+            FontFamily   = new FontFamily("Consolas, Courier New, monospace"),
+            Foreground   = ColText,
+            FontWeight   = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        // Line 2: how long the WHOLE round took (model call + tools). "model call" is only the wait for the model's answer.
+        string took = round.DurationSeconds.HasValue
+            ? $"⏱ round took {FormatDuration(round.DurationSeconds.Value)}"
+            : round.IsLive ? "⏱ round still running…" : "⏱ round time not recorded";
+        if (round.ElapsedSeconds.HasValue)
+            took += $"  ·  model call {FormatDuration(round.ElapsedSeconds.Value)}";
+        panel.Children.Add(new TextBlock
+        {
+            Text         = took,
+            FontSize     = 11,
+            FontFamily   = new FontFamily("Consolas, Courier New, monospace"),
+            Foreground   = ColText,
+            TextWrapping = TextWrapping.Wrap,
         });
 
         if (round.Usage.HasValue)
@@ -573,7 +588,7 @@ public partial class LlmChatWindow
         lazyResult.SetResult(result ?? string.Empty, isExpanded: false);
 
         var body = ToolCallSection.BuildBody(
-            paramsHolder, resultPanel, isDispatch: toolName == "dispatch_sub_agent");
+            paramsHolder, resultPanel, isDispatch: ToolCallSection.IsSubAgentTool(toolName));
         return (body, lazyResult);
     }
 

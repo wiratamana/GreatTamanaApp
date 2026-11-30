@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="GTA.App/GTA.App.csproj" />
+  <Project Path="GTA.App.Teams/GTA.App.Teams.csproj" />
   <Project Path="GTA.Builder/GTA.Builder.csproj" />
   <Project Path="GTA.Core/GTA.Core.csproj" />
   <Project Path="GTA.Tools/GTA.Tools.csproj" />

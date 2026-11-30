@@ -320,6 +320,9 @@ public static partial class ConversationPersistence
         w.WriteNumber("cacheCreation1hInputTokens", u.CacheCreation1hInputTokens);
         w.WriteNumber("cacheReadInputTokens",       u.CacheReadInputTokens);
         w.WriteBoolean("cacheTtl1h",                u.CacheTtl1h);
+        // Price fixed per call (model + tier). Without these two a total of Sonnet + Haiku calls could not be priced after a reload.
+        w.WriteNumber("pricedCostUsd",              u.CostUsd);
+        w.WriteNumber("pricedTokens",               u.PricedTokens);
         w.WriteEndObject();
     }
 
@@ -399,6 +402,7 @@ public static partial class ConversationPersistence
                 w.WritePropertyName("toolNamesToLoad");
                 WriteStringArray(w, pi.ToolNamesToLoad);
                 w.WriteString("timestamp",   pi.Timestamp.ToString("O"));
+                w.WriteBoolean("fromAutomation", pi.FromAutomation);
                 w.WriteNumber("sequenceIndex", pi.SequenceIndex);
                 w.WriteEndObject();
             }
@@ -416,6 +420,7 @@ public static partial class ConversationPersistence
                     WriteTokenUsage(w, "tokenUsage", rd.Usage.Value);
                 if (rd.CostUsd.HasValue)        w.WriteNumber("costUsd",        rd.CostUsd.Value);
                 if (rd.ElapsedSeconds.HasValue) w.WriteNumber("elapsedSeconds", rd.ElapsedSeconds.Value);
+                if (rd.DurationSeconds.HasValue) w.WriteNumber("durationSeconds", rd.DurationSeconds.Value);
                 if (rd.KeepAlivePings > 0 || rd.KeepAliveFailures > 0)
                 {
                     w.WriteNumber("keepAlivePings",      rd.KeepAlivePings);
@@ -438,6 +443,7 @@ public static partial class ConversationPersistence
                 w.WriteString("task",          sad.Task);
                 w.WriteBoolean("success",      sad.Success);
                 w.WriteString("message",       sad.Message);
+                if (!string.IsNullOrEmpty(sad.Provider)) w.WriteString("provider", sad.Provider);
                 w.WriteNumber("sequenceIndex", sad.SequenceIndex);
                 w.WriteEndObject();
             }
@@ -462,6 +468,8 @@ public static partial class ConversationPersistence
                 w.WriteString("modelName", msg.ModelName);
             if (msg.CostUsd.HasValue)
                 w.WriteNumber("costUsd", msg.CostUsd.Value);
+            if (msg.TurnEndedAt.HasValue)
+                w.WriteString("turnEndedAt", msg.TurnEndedAt.Value.ToString("O"));
 
             w.WriteEndObject();
             w.Flush();
@@ -498,6 +506,7 @@ public static partial class ConversationPersistence
                     : string.Empty,
                 ["attachments"]        = SerializeStringList(u.Attachments),
                 ["preloadedToolNames"] = SerializeStringList(u.PreloadedToolNames),
+                ["effort"]             = TaskUnit.NormalizeEffort(u.Effort),
                 ["childSessionId"]     = u.ChildSessionId ?? string.Empty,
                 // "insert next" sub-task display number (see
                 // TaskUnit.SubTaskNumber) — 0 for a normal top-level step.

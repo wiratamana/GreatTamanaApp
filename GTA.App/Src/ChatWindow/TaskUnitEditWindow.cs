@@ -40,6 +40,9 @@ public sealed class TaskUnitEditWindow : Window
     private readonly HashSet<string> _selectedTools = new(StringComparer.OrdinalIgnoreCase);
     private Button?                  _toolsBtn;
 
+    // ── Per-step effort — Prompt kind only (Claude models only at run time) ─
+    private ComboBox?                _effortCombo;
+
     public TaskUnitEditWindow(
         TaskUnitKind kind, TaskUnit? existing = null,
         IEnumerable<string>? globalAttachments = null, IEnumerable<string>? globalPreloadedTools = null)
@@ -67,9 +70,9 @@ public sealed class TaskUnitEditWindow : Window
 
         Title                 = kind == TaskUnitKind.Prompt ? "💬 Prompt Step" : "⏱ Wait Step";
         Width                 = kind == TaskUnitKind.Prompt ? 460 : 560;
-        Height                = kind == TaskUnitKind.Prompt ? 500 : 420;
+        Height                = kind == TaskUnitKind.Prompt ? 545 : 420;
         MinWidth              = kind == TaskUnitKind.Prompt ? 380 : 500;
-        MinHeight             = kind == TaskUnitKind.Prompt ? 420 : 380;
+        MinHeight             = kind == TaskUnitKind.Prompt ? 465 : 380;
         Background            = LlmChatWindow.BgMain;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         CanResize             = true;
@@ -212,6 +215,54 @@ public sealed class TaskUnitEditWindow : Window
             actionRow.Children.Add(_toolsBtn);
             DockPanel.SetDock(actionRow, Dock.Top);
             root.Children.Add(actionRow);
+
+            // ── "Effort" — THIS step's reasoning effort (Claude models ONLY) ──
+            var effortLabel = new TextBlock
+            {
+                Text              = "Effort",
+                FontSize          = 12,
+                Foreground        = LlmChatWindow.ColMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            _effortCombo = new ComboBox
+            {
+                MinWidth          = 110,
+                FontSize          = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            UiTheme.StyleComboBox(_effortCombo, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText,
+                hoverBackground: LlmChatWindow.BgHoverItem, pressedBackground: LlmChatWindow.BgActiveItem,
+                borderBrush: LlmChatWindow.ColDivider);
+            foreach (string level in TaskUnit.EffortLevels)
+                _effortCombo.Items.Add(level);
+            _effortCombo.SelectedItem = TaskUnit.NormalizeEffort(existing?.Effort);
+
+            const string effortTip =
+                "Reasoning effort for THIS step: low / medium / high / xhigh / max (default: xhigh).\n" +
+                "Applies to Claude models ONLY. On GPT or Gemini this value is ignored.";
+            ToolTip.SetTip(_effortCombo, effortTip);
+            ToolTip.SetTip(effortLabel, effortTip);
+
+            var effortNote = new TextBlock
+            {
+                Text              = "Claude models only",
+                FontSize          = 11,
+                Foreground        = LlmChatWindow.ColMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var effortRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing     = 8,
+                Margin      = new Thickness(20, 0, 20, 8),
+            };
+            effortRow.Children.Add(effortLabel);
+            effortRow.Children.Add(_effortCombo);
+            effortRow.Children.Add(effortNote);
+            DockPanel.SetDock(effortRow, Dock.Top);
+            root.Children.Add(effortRow);
 
             // Attachment chip strip — hidden until at least one file is attached.
             _attachmentChipsPanel = new StackPanel
@@ -589,6 +640,7 @@ public sealed class TaskUnitEditWindow : Window
             unit.PromptText         = text;
             unit.Attachments        = new List<string>(_attachments);
             unit.PreloadedToolNames = _selectedTools.ToList();
+            unit.Effort             = TaskUnit.NormalizeEffort(_effortCombo?.SelectedItem as string);
             Result = unit;
         }
         else

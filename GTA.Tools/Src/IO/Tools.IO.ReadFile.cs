@@ -7,13 +7,23 @@ namespace GTA.Tools
 {
     internal static partial class ToolsIO
     {
+        /// <summary>
+        /// read_file returns a file COMPLETELY, so it only accepts files that are small enough to fit in the model's
+        /// context (512 KB is roughly 130 000 tokens). Bigger files must be read with read_line / search_line.
+        /// (The shared MAX_READ_BYTES of 50 MB is far too big for this: one 7 MB build.ninja made a whole call fail.)
+        /// </summary>
+        private const long ReadFileMaxBytes = 512L * 1024;
+
         [ToolTag("essential", "bootstrap")]
+        [StrictParameters]
         [ToolInfo(
             name: "read_file",
             description: "Read and return the full text content of a file from the local Windows machine. " +
                          "Each line is prefixed with its 0-based index in [NNN] format " +
                          "(3-digit padding for files under 1 000 lines, 4-digit for 1 000 or more). " +
-                         "Line numbers are 0-based (the first line of the file is index 0).")]
+                         "Line numbers are 0-based (the first line of the file is index 0). " +
+                         "Only files up to 512 KB are accepted. For a bigger file, or only part of a file, " +
+                         "use read_line (start/length) or search_line. This tool has ONLY the 'path' parameter.")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the file to read.",
@@ -26,10 +36,11 @@ namespace GTA.Tools
             try
             {
                 long fileSize = new FileInfo(path).Length;
-                if (fileSize > ToolsIOHelpers.MAX_READ_BYTES)
-                    return $"Error: File is too large to read fully ({ToolsIOHelpers.FormatBytes(fileSize)}). " +
-                           "Use read_line with start/length to read it in sections, " +
-                           "or get_file_line_count to determine how many lines it has.";
+                if (fileSize > ReadFileMaxBytes)
+                    return $"Error: File is too large for read_file ({ToolsIOHelpers.FormatBytes(fileSize)}; " +
+                           $"the limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}). NOTHING was returned. " +
+                           "Use read_line with start/length to read it in sections, search_line / search_in_dir " +
+                           "to find specific lines, or get_file_line_count to see how many lines it has.";
 
                 string[] allLines = File.ReadAllLines(path, Encoding.UTF8);
                 int      total    = allLines.Length;

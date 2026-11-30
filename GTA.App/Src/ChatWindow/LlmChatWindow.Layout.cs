@@ -261,11 +261,34 @@ public partial class LlmChatWindow
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment   = VerticalAlignment.Center,
         };
+        // Plug-in buttons (for example "💬 Teams") sit left of 🧠 Memory.
+        foreach (Button pluginButton in AppPluginHost.BuildButtons(this))
+            rightButtons.Children.Add(pluginButton);
 #if !CO_WORKER_USE
         rightButtons.Children.Add(BuildMemoryDebugButton());
 #endif
         rightButtons.Children.Add(_globalPauseButton);   // left of 💉 Inject
         rightButtons.Children.Add(_injectButton);
+
+        // ⚙ Settings: a small window with the on/off switches of context_shrink and Workers (see FeaturesWindow).
+        // The co-worker build already has a "⚙ Settings" button (credentials) in its sidebar, so this one is called "Features" there.
+        var featuresButton = new Button
+        {
+#if CO_WORKER_USE
+            Content           = "⚙ Features",
+#else
+            Content           = "⚙ Settings",
+#endif
+            FontSize          = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin            = new Thickness(8, 0, 0, 0),
+            Padding           = new Thickness(10, 6, 10, 6),
+        };
+        UiTheme.StyleButton(featuresButton, BgAiBubble, ColText,
+            hoverBackground: BgHoverItem, pressedBackground: BgActiveItem, borderBrush: ColDivider);
+        ToolTip.SetTip(featuresButton, "Turn the features context_shrink and Workers on or off");
+        featuresButton.Click += async (_, _) => await new FeaturesWindow().ShowDialog(this);
+        rightButtons.Children.Add(featuresButton);
         Grid.SetColumn(rightButtons, 1);
         topRow.Children.Add(rightButtons);
 

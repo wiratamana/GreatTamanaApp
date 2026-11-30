@@ -1,4 +1,4 @@
-
+﻿
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -102,12 +102,9 @@ public sealed class OutlookMailboxClient : IDisposable
         _log = logger;
         _dumper = dumper;
 
-        var handler = new HttpClientHandler
-        {
-            UseProxy = true,
-            DefaultProxyCredentials = CredentialCache.DefaultCredentials,
-        };
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        // Corporate proxy (Windows settings, used directly) + TLS 1.2 + retries + one log line per HTTP call (see Common\CorporateNet.cs).
+        // Every call here is a GET, or a POST to login.microsoftonline.com (token refresh), so all of them may be repeated.
+        _http = CorporateNet.CreateClient(new HttpClientHandler(), _log, CorporateNet.OutlookHosts);
     }
 
     private void Log(string msg) => _log?.Invoke(msg);
@@ -168,9 +165,13 @@ public sealed class OutlookMailboxClient : IDisposable
             ["grant_type"] = "refresh_token",
             ["refresh_token"] = refreshToken,
         };
-        var resp = await _http.PostAsync(
-            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-            new FormUrlEncodedContent(fields));
+        // The Outlook web client is a "Single-Page Application" client: Microsoft only redeems its refresh_token when the
+        // request has an Origin header (without it: AADSTS9002327, and the code fell back to a full password login every time).
+        var reqRefresh = new HttpRequestMessage(HttpMethod.Post, "https://login.microsoftonline.com/common/oauth2/v2.0/token")
+        { Content = new FormUrlEncodedContent(fields) };
+        reqRefresh.Headers.Referrer = new Uri("https://outlook.live.com/");
+        reqRefresh.Headers.Add("Origin", "https://outlook.live.com");
+        var resp = await _http.SendAsync(reqRefresh);
         string body = await resp.Content.ReadAsStringAsync();
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException($"refresh_token exchange failed (status {(int)resp.StatusCode}): {body}");

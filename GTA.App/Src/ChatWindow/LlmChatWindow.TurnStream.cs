@@ -44,6 +44,9 @@ public partial class LlmChatWindow
     public void BeginRoundSection(ChatSession session, int round)
     {
         var runtime = session.Runtime;
+
+        // The previous round is finished now. It ended at the loop's fence (before any pause wait), not at this moment.
+        CloseCurrentRound(session, runtime.LastRoundFenceAt ?? DateTimeOffset.Now);
         StackPanel turnPanel = runtime.CurrentTurnContentPanel ?? BeginTurnBubble(session);
 
         var record = new DisplayRound
@@ -51,6 +54,7 @@ public partial class LlmChatWindow
             Round         = round,
             SequenceIndex = runtime.CurrentTurnSequence++,
             Timestamp     = DateTimeOffset.Now,
+            IsLive        = true,
         };
         runtime.CurrentTurnMessage?.Rounds.Add(record);
 
@@ -174,8 +178,29 @@ public partial class LlmChatWindow
 
     private void CancelCurrentLlm()
     {
-        var runtime = _current?.Runtime;
-        if (runtime == null) return;
+        if (_current == null) return;
+        CancelSessionTurn(_current);
+    }
+
+    /// <summary>
+    /// Stops the running turn that belongs to session. A Sub Agent twin (or Gemini twin) has NO cancellation source of its own:
+    /// it runs inside the turn of the chat that dispatched it, on that turn's token. So STOP on a twin must cancel the OWNER's
+    /// turn (the dispatching chat, or the Task that runs it). Before this fix it cancelled twin.Runtime.Cts, which is always null,
+    /// so the ⏹ button of a Sub Agent chat did nothing at all.
+    /// Stopping the owner stops every parallel Sub Agent of that turn too (they share one token).
+    /// </summary>
+    private void CancelSessionTurn(ChatSession session)
+    {
+        // twin -> dispatching chat -> (the Task, if that chat is a Task step). Returns the session itself when there is no parent.
+        var target = session.ParentSessionId != null ? ResolvePauseOwner(session) : session;
+
+        if (target.IsTask && target.Runtime.TaskLoopActive)
+        {
+            CancelRunningTask(target);
+            return;
+        }
+
+        var runtime = target.Runtime;
 
         try { runtime.Cts?.Cancel(); }
         catch { /* already cancelled or disposed — ignore */ }
@@ -240,7 +265,7 @@ public partial class LlmChatWindow
         bool isExpandedNow = true;   // a live call starts OPEN (folds itself when done)
 
         var contentPanel = ToolCallSection.BuildBody(
-            paramsPanel, resultPanel, isDispatch: toolName == "dispatch_sub_agent");
+            paramsPanel, resultPanel, isDispatch: ToolCallSection.IsSubAgentTool(toolName));
 
         var section = new ToolCallSection(toolName, contentPanel,
             expanded =>
@@ -260,8 +285,10 @@ public partial class LlmChatWindow
 
         string key = string.IsNullOrEmpty(toolId) ? $"__noid_{Guid.NewGuid()}" : toolId;
         runtime.ToolProgressPanels[key] = resultPanel;
+        runtime.ToolSections[key]       = section;   // so a "queued" state can be shown on this card (see SetToolQueued)
         runtime.PendingToolResults[key] = result =>
         {
+            runtime.ToolSections.Remove(key);
             if (ReferenceEquals(runtime.CurrentToolResultPanel, resultPanel))
                 runtime.CurrentToolResultPanel = null;
 
@@ -392,6 +419,35 @@ public partial class LlmChatWindow
             }
             _tb.Text = string.Join("\n", _lines);
             Dispatcher.UIThread.Post(() => _scroll.ScrollToEnd(), DispatcherPriority.Background);
+        }
+    }
+
+    /// <summary>
+    /// A parallel Sub Agent / Gemini call waits for a free slot (queued = true) or has got one (queued = false).
+    /// The card header shows "⏳ queued" instead of a running timer, and the output says why it waits.
+    /// </summary>
+    public void SetToolQueued(ChatSession session, string toolId, bool queued, int maxParallel)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetToolQueued(session, toolId, queued, maxParallel));
+            return;
+        }
+
+        var runtime = session.Runtime;
+        if (string.IsNullOrEmpty(toolId) || !runtime.ToolSections.TryGetValue(toolId, out ToolCallSection? section))
+            return;   // the call already finished, or it has no generic card
+
+        section.SetQueued(queued);
+
+        if (runtime.ToolProgressPanels.TryGetValue(toolId, out StackPanel? panel) &&
+            panel.Children.Count > 0 && panel.Children[0] is TextBlock placeholder)
+        {
+            if (queued)
+                placeholder.Text = $"⏳ Queued — waiting for a free slot (at most {maxParallel} run at the same time). " +
+                                   "It starts by itself when one of the running ones is done.";
+            else if (placeholder.Text.StartsWith("⏳", StringComparison.Ordinal))
+                placeholder.Text = "Running…";
         }
     }
 

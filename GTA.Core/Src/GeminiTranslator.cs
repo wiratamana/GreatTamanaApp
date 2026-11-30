@@ -87,7 +87,7 @@ namespace GTA.Core
                         for (int connectAttempt = 1; connectAttempt <= AppConfig.MAX_CONNECT_RETRIES; connectAttempt++)
                         {
                             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            attemptCts.CancelAfter(TimeSpan.FromSeconds(AppConfig.HEADERS_TIMEOUT_SECONDS));
+                            attemptCts.CancelAfter(TimeSpan.FromSeconds(AppConfig.GEMINI_HEADERS_TIMEOUT_SECONDS));
                             liveAttemptCts = attemptCts;
 
                             try
@@ -108,13 +108,13 @@ namespace GTA.Core
 
                                 if (connectAttempt >= AppConfig.MAX_CONNECT_RETRIES)
                                 {
-                                    logger.LogError($"[Gemini] Giving up after {connectAttempt} connect attempts, each exceeding the {AppConfig.HEADERS_TIMEOUT_SECONDS}s headers-wait timeout.");
+                                    logger.LogError($"[Gemini] Giving up after {connectAttempt} connect attempts, each exceeding the {AppConfig.GEMINI_HEADERS_TIMEOUT_SECONDS}s headers-wait timeout.");
                                     throw new TimeoutException(
-                                        $"[Gemini] SendAsync exceeded the {AppConfig.HEADERS_TIMEOUT_SECONDS}s headers-wait timeout on all {connectAttempt} attempts.");
+                                        $"[Gemini] SendAsync exceeded the {AppConfig.GEMINI_HEADERS_TIMEOUT_SECONDS}s headers-wait timeout on all {connectAttempt} attempts.");
                                 }
                                 logger.LogInfo(wasManualRetry
                                     ? $"[Gemini][ManualRetry] User clicked Retry — cancelling and starting a fresh connection (connect attempt {connectAttempt}/{AppConfig.MAX_CONNECT_RETRIES})."
-                                    : $"[Gemini] Retry because SendAsync exceeded the {AppConfig.HEADERS_TIMEOUT_SECONDS}s headers-wait timeout (connect attempt {connectAttempt}/{AppConfig.MAX_CONNECT_RETRIES}).");
+                                    : $"[Gemini] Retry because SendAsync exceeded the {AppConfig.GEMINI_HEADERS_TIMEOUT_SECONDS}s headers-wait timeout (connect attempt {connectAttempt}/{AppConfig.MAX_CONNECT_RETRIES}).");
                                 if (!wasManualRetry)
                                     await Task.Delay(AppConfig.CONNECT_RETRY_DELAY_MS, ct);
                             }
@@ -317,7 +317,8 @@ namespace GTA.Core
                 {
                     if (IsToolResultTurn(content))
                     {
-                        var parts = new JsonArray();
+                        var parts      = new JsonArray();
+                        var videoParts = new JsonArray();   // videos from read_video: sent after ALL function responses
                         foreach (JsonNode? block in content!.AsArray())
                         {
                             if (block == null) continue;
@@ -335,7 +336,10 @@ namespace GTA.Core
                                     ["response"] = new JsonObject { ["result"] = outputTxt },
                                 },
                             });
+                            CollectVideoParts(block["content"], videoParts);
                         }
+                        foreach (JsonNode? vp in videoParts)
+                            parts.Add(vp!.DeepClone());
                         if (parts.Count > 0)
                             result.Add(new JsonObject { ["role"] = "user", ["parts"] = parts });
                     }
@@ -422,6 +426,51 @@ namespace GTA.Core
 
             return parts;
         }
+
+        /// <summary>
+        /// read_video returns a block { type:"video", source:{ type:"file_uri", media_type, uri, fps?, start_offset_sec?, end_offset_sec? } }.
+        /// A function response can only carry text, so each video goes into the same user turn as an extra fileData part
+        /// (verified against gemini-4-carbon: functionResponse parts first, then the fileData part, with videoMetadata).
+        /// </summary>
+        private static void CollectVideoParts(JsonNode? toolResultContent, JsonArray into)
+        {
+            if (toolResultContent is not JsonArray blocks) return;
+
+            foreach (JsonNode? b in blocks)
+            {
+                if (b?["type"]?.GetValue<string>() != "video") continue;
+
+                JsonNode? src = b["source"];
+                string? uri   = src?["uri"]?.GetValue<string>();
+                if (string.IsNullOrEmpty(uri)) continue;
+
+                var part = new JsonObject
+                {
+                    ["fileData"] = new JsonObject
+                    {
+                        ["mimeType"] = src?["media_type"]?.GetValue<string>() ?? "video/mp4",
+                        ["fileUri"]  = uri,
+                    },
+                };
+
+                var meta = new JsonObject();
+                if (TryNumber(src?["fps"],              out double fps))   meta["fps"]         = fps;
+                if (TryNumber(src?["start_offset_sec"], out double start)) meta["startOffset"] = SecondsText(start);
+                if (TryNumber(src?["end_offset_sec"],   out double end))   meta["endOffset"]   = SecondsText(end);
+                if (meta.Count > 0) part["videoMetadata"] = meta;
+
+                into.Add(part);
+            }
+        }
+
+        private static bool TryNumber(JsonNode? node, out double value)
+        {
+            value = 0;
+            return node is JsonValue v && v.TryGetValue(out value);
+        }
+
+        private static string SecondsText(double seconds) =>
+            seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "s";
 
         /// <summary>Recover the original function name from a tool_use.id minted by this translator (see GeminiStreamParser).</summary>
         private static string RecoverNameFromToolUseId(string toolUseId)
@@ -628,10 +677,19 @@ namespace GTA.Core
                 UseProxy                    = true,
                 DefaultProxyCredentials     = CredentialCache.DefaultCredentials,
                 ConnectTimeout              = TimeSpan.FromSeconds(AppConfig.CONNECT_TIMEOUT_SECONDS),
-                PooledConnectionLifetime    = TimeSpan.FromMinutes(AppConfig.POOLED_CONNECTION_LIFETIME_MINUTES),
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+                ConnectCallback             = static (ctx, token) => SystemProxy.RaceConnectAsync(ctx.DnsEndPoint, token),
+                PooledConnectionLifetime    = TimeSpan.FromMinutes(AppConfig.GEMINI_POOLED_CONNECTION_LIFETIME_MINUTES),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(AppConfig.GEMINI_POOLED_CONNECTION_IDLE_MINUTES),
+                KeepAlivePingPolicy         = HttpKeepAlivePingPolicy.Always,
+                KeepAlivePingDelay          = TimeSpan.FromSeconds(30),
+                KeepAlivePingTimeout        = TimeSpan.FromSeconds(15),
             };
-            return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            return new HttpClient(handler)
+            {
+                Timeout               = Timeout.InfiniteTimeSpan,
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy  = HttpVersionPolicy.RequestVersionOrLower,
+            };
         });
 
         /// <summary>Extract a human-readable error message from a Gemini error body. Returns the raw body (truncated) if parsing fails.</summary>

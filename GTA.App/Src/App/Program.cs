@@ -21,11 +21,11 @@ internal static class Program
         NativeAppId.SetCurrentProcessExplicitAppUserModelId();
 
         SessionFileLogger.Log($"Startup args: [{string.Join(" ", args)}]");
-        // A second copy would lose the TCP port and fight over logs/sessions.
+        // Multiple instances are allowed by default. Only with --single-instance a second copy is refused.
         if (!AcquireSingleInstance(args))
         {
             const string msg = "Another instance of this app is already running. This copy exits. " +
-                               "(Start with --allow-multiple to run two instances on purpose.)";
+                               "(--single-instance is set; remove it to run several instances.)";
             SessionFileLogger.Log(msg);
             Console.Error.WriteLine(msg);
             SessionFileLogger.Close();
@@ -57,17 +57,15 @@ internal static class Program
     private static Mutex? _singleInstanceMutex;
 
     /// <summary>
-    /// False if another instance of THIS exe path is running. Bypass: --allow-multiple or GTA_ALLOW_MULTIPLE=1.
+    /// Multiple instances are allowed by default. The guard is OPT-IN: start with --single-instance
+    /// (or GTA_SINGLE_INSTANCE=1) and this returns false if another instance of THIS exe path is running.
     /// Fails open: if the mutex cannot be created, the app starts anyway.
     /// </summary>
     private static bool AcquireSingleInstance(string[] args)
     {
-        if (args.Any(a => string.Equals(a, "--allow-multiple", StringComparison.OrdinalIgnoreCase))
-            || Environment.GetEnvironmentVariable("GTA_ALLOW_MULTIPLE") == "1")
-        {
-            SessionFileLogger.Log("Single-instance guard bypassed (--allow-multiple / GTA_ALLOW_MULTIPLE).");
-            return true;
-        }
+        bool wantSingle = args.Any(a => string.Equals(a, "--single-instance", StringComparison.OrdinalIgnoreCase))
+                          || Environment.GetEnvironmentVariable("GTA_SINGLE_INSTANCE") == "1";
+        if (!wantSingle) return true;
 
         try
         {

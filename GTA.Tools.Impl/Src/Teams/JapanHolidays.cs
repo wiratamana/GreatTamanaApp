@@ -7,7 +7,7 @@ namespace GTA.Tools.Impl.Teams;
 /// Includes substitute holidays (Sunday holiday -> next free day) and citizens' holidays (a day between two holidays).
 /// It does NOT know company holidays (year-end / New Year break, Obon, and so on). Use skip_dates for those.
 /// </summary>
-internal static class JapanHolidays
+public static class JapanHolidays
 {
     public const int FirstYear = 2022;
     public const int LastYear = 2099;

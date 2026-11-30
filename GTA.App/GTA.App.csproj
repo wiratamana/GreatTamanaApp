@@ -32,6 +32,11 @@
     <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
   </ItemGroup>
 
+  <!-- Plug-in class libraries (GTA.App.*.dll) reuse the internal UiTheme / colour palette of the main window. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="GTA.App.Teams" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia"                Version="11.3.12" />
     <PackageReference Include="Avalonia.Desktop"        Version="11.3.12" />

@@ -1,8 +1,18 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace GTA.Core
 {
+    /// <summary>Who created an injection. The AI is told this, so it can tell a real user from automation.</summary>
+    public enum InjectionSource
+    {
+        /// <summary>A real person typed it in the 💉 Inject window (the button at the top right).</summary>
+        User = 0,
+
+        /// <summary>The app created it by itself (Task automation: restart_task / forward_report). NOT typed by the user.</summary>
+        Automation = 1,
+    }
+
     public sealed class PendingInjection
     {
         /// <summary>Stable id. The queue UI uses it to edit / remove one specific message.</summary>
@@ -19,14 +29,28 @@ namespace GTA.Core
 
         public List<string> ToolNamesToLoad { get; set; } = new();
 
+        /// <summary>
+        /// Who made this message. Default = <see cref="InjectionSource.User"/> (the 💉 Inject window).
+        /// App automation (Task restart / forward) MUST set <see cref="InjectionSource.Automation"/>.
+        /// </summary>
+        public InjectionSource Source { get; set; } = InjectionSource.User;
+
+        /// <summary>
+        /// Ids of the Sub Agents that already got a COPY of this message while they worked (see
+        /// <see cref="IPromptInjectionQueue.TakeBroadcastCopies"/>). The main agent still gets it too, at its next round.
+        /// </summary>
+        public HashSet<string> DeliveredToSubAgents { get; set; } = new(StringComparer.Ordinal);
+
         /// <summary>Deep copy. The queue hands out copies, so the UI never touches the live queue item.</summary>
         public PendingInjection Clone() => new PendingInjection
         {
-            Id              = Id,
-            CreatedAt       = CreatedAt,
-            Text            = Text,
-            Files           = new List<string>(Files),
-            ToolNamesToLoad = new List<string>(ToolNamesToLoad),
+            Id                   = Id,
+            CreatedAt            = CreatedAt,
+            Text                 = Text,
+            Files                = new List<string>(Files),
+            ToolNamesToLoad      = new List<string>(ToolNamesToLoad),
+            Source               = Source,
+            DeliveredToSubAgents = new HashSet<string>(DeliveredToSubAgents, StringComparer.Ordinal),
         };
     }
 
@@ -34,6 +58,13 @@ namespace GTA.Core
     {
         /// <summary>Atomically remove and return every injection queued so far (FIFO order), or an empty list if none are pending.</summary>
         List<PendingInjection> DrainPending();
+
+        /// <summary>
+        /// For a dispatched Sub Agent: returns copies of the messages that are queued here (in the PARENT's queue) and that this
+        /// Sub Agent did not get yet. The messages stay in the queue (the parent agent still receives them at its own next round).
+        /// Each message is given to the same <paramref name="subAgentId"/> only once.
+        /// </summary>
+        List<PendingInjection> TakeBroadcastCopies(string subAgentId) => new();
 
         /// <summary>
         /// True while an OWNER (for example the 💉 Inject window) holds the NEXT round. Respected by the main loop AND by

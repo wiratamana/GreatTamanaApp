@@ -13,6 +13,13 @@ namespace GTA.Core
         public const string MODEL       = "claude-sonnet-5-5";
 
         /// <summary>
+        /// Model of WORKERS (level 2: dispatched by a Sub Agent) when the parent runs on Claude. Sub Agents (level 1) and the
+        /// main chat keep using <see cref="MODEL"/>. Must match a section in model_pricing.ini (plus an optional
+        /// "-over-100k" section). Other providers (GPT, Gemini) have no cheaper worker model: their Workers use the parent's model.
+        /// </summary>
+        public const string WORKER_MODEL = "claude-haiku-5-5";
+
+        /// <summary>
         /// Prompt-cache lifetime for the Claude (Azure) calls. Init key 'cache_ttl': "5m" (DEFAULT) or "1h".
         /// "1h" makes EVERY cache write cost more (see CacheWrite1h in model_pricing.ini), so it is OFF by default.
         /// Long tool runs (cmake, tests, long CLI) are covered by the cache keep-alive instead (see CACHE_KEEPALIVE).
@@ -37,6 +44,21 @@ namespace GTA.Core
                 ? Math.Clamp(s, 30, 280)
                 : 240;
 
+        /// <summary>
+        /// While Claude WAITS FOR GEMINI (summon_gemini: often an hour or more), the keep-alive makes ONE 1-hour cache
+        /// entry and then pings only every CACHE_1H_KEEPALIVE_INTERVAL_SECONDS, instead of every 4 minutes.
+        /// Init key 'cache_gemini_wait_1h': "on" (DEFAULT) or "off". The chat itself stays on the 5-minute cache all the time:
+        /// the 1h entry is made by the keep-alive ping only, and only for the length of the Gemini wait.
+        /// </summary>
+        public static bool CACHE_GEMINI_WAIT_1H =>
+            !string.Equals(InitSettings.Get("cache_gemini_wait_1h", "on").Trim(), "off", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Seconds between keep-alive pings in the 1-hour mode. Init key 'cache_1h_keepalive_interval_seconds' (default 3000 = 50 min, allowed 600..3300; the 1h TTL is 3600).</summary>
+        public static int CACHE_1H_KEEPALIVE_INTERVAL_SECONDS =>
+            int.TryParse(InitSettings.Get("cache_1h_keepalive_interval_seconds", "3000").Trim(), out int s)
+                ? Math.Clamp(s, 600, 3300)
+                : 3000;
+
         // ── GPT (Azure OpenAI Responses API) ──
         public static string GPT_BASE => InitSettings.Get("azure_cognitive_endpoint");
         public const string GPT_MODEL          = "gpt-6.1-sol";
@@ -44,7 +66,7 @@ namespace GTA.Core
 
         // ── Gemini ──
         public static string GEMINI_API_KEY => InitSettings.Get("gemini_api_key");
-        public const string GEMINI_MODEL          = "gemini-3.7-flash";
+        public const string GEMINI_MODEL          = "gemini-4-carbon";
         public const string GEMINI_DEFAULT_EFFORT = "medium";
 
         // ── Proxy: nothing is configured. See SystemProxy / ProxyBridge (Windows system proxy + current Windows login). ──
@@ -78,11 +100,29 @@ namespace GTA.Core
         public const int CONNECT_TIMEOUT_SECONDS = 20;
         /// <summary>Bounds connect + proxy-auth + TLS + upload + wait for response headers.</summary>
         public const int HEADERS_TIMEOUT_SECONDS = 90;
+        /// <summary>While the request body is being uploaded: give up only when NO byte moved for this long.</summary>
+        public const int UPLOAD_STALL_TIMEOUT_SECONDS = 60;
         /// <summary>Max lifetime of a pooled connection (kept under the 5-minute prompt-cache TTL).</summary>
         public const int POOLED_CONNECTION_LIFETIME_MINUTES = 4;
         /// <summary>Immediate connect-level retries inside one outer attempt.</summary>
         public const int MAX_CONNECT_RETRIES = 555;
         public const int CONNECT_RETRY_DELAY_MS = 300;
+        /// <summary>
+        /// Bounds wait for Gemini response headers. Unlike Claude, gemini-4-carbon (especially with thinking_level='high'
+        /// or 200k+ token context) frequently queues/prefills for 60-180s before sending HTTP 200 headers; cutting it off
+        /// at 90s aborts valid calls right before they answer, triggers 3x90s retries, and expires the 5-minute cache.
+        /// </summary>
+        public const int GEMINI_HEADERS_TIMEOUT_SECONDS = 300;
+        /// <summary>Max lifetime of a Gemini pooled connection (kept long to preserve sticky GFE routing + avoid cold proxy reconnects).</summary>
+        public const int GEMINI_POOLED_CONNECTION_LIFETIME_MINUTES = 30;
+        /// <summary>Idle timeout of a Gemini pooled connection (survives multi-minute tool runs without tearing down the proxy tunnel).</summary>
+        public const int GEMINI_POOLED_CONNECTION_IDLE_MINUTES = 10;
+        /// <summary>
+        /// Upper bound on seconds between Gemini cache keep-alive pings (tool phase AND during a long model call).
+        /// 120s, not 180s: real sessions lost the cache after only 169s and 272s idle although the nominal TTL is ~300s,
+        /// and a ping on a 500k-token context costs ~$0.07 while one miss costs ~$1.
+        /// </summary>
+        public const int GEMINI_KEEPALIVE_MAX_INTERVAL_SECONDS = 120;
 
         /// <summary>Last-resort cap on tool-call rounds; intentionally effectively unlimited.</summary>
         public const int MAX_AGENTIC_ROUNDS = 999_999;
@@ -90,10 +130,40 @@ namespace GTA.Core
         /// <summary>
         /// How many dispatched Sub Agents of ONE model response may run at the same time. The others wait for a free
         /// slot. Keeps API rate limits (HTTP 429) and token cost under control.
+        /// The limit is PER BATCH: the Workers of each Sub Agent have their own limit of the same size (a shared pool would
+        /// deadlock, because the Sub Agents that wait for their Workers hold the slots). So up to 4 Sub Agents x 4 Workers can run.
         /// NOTE: the text of the dispatch_sub_agent tool description (DispatchSubAgentTool.cs) names this number.
         /// A tool description must be a compile-time constant, so change it THERE too.
         /// </summary>
         public const int MAX_PARALLEL_SUB_AGENTS = 4;
+
+        /// <summary>
+        /// When the prompt of one model call (uncached input + cache read + cache write) reaches this many tokens, the NEXT round
+        /// starts with a system notice that suggests the tool context_shrink (see GTA.Builder.ContextShrink).
+        /// </summary>
+        public const int CONTEXT_SHRINK_SUGGEST_TOKENS = 500_000;
+
+        /// <summary>
+        /// If the agent ignores the notice, it is repeated only after the prompt grew by this many tokens (no nagging every round).
+        /// </summary>
+        public const int CONTEXT_SHRINK_RESUGGEST_STEP = 100_000;
+
+        // ── Clear old tool results (Settings switch, see GTA.Builder.OldToolResultClearer) ──
+
+        /// <summary>The old tool results are cleared when the context (the last call's prompt, or an estimate at the start of a turn) is at least this big.</summary>
+        public const int TOOL_RESULT_CLEAR_TRIGGER_TOKENS = 150_000;
+
+        /// <summary>The newest this-many tool results are never cleared.</summary>
+        public const int TOOL_RESULT_CLEAR_KEEP_LAST = 10;
+
+        /// <summary>A tool result shorter than this many characters is not worth clearing (the placeholder is about as long).</summary>
+        public const int TOOL_RESULT_CLEAR_MIN_RESULT_CHARS = 2_000;
+
+        /// <summary>
+        /// Nothing is cleared unless ALL candidates together hold at least this many characters (about 28,000 tokens).
+        /// Clearing edits the middle of the history = one prompt cache rewrite, so it must be worth it: one big batch, never a little every round.
+        /// </summary>
+        public const int TOOL_RESULT_CLEAR_MIN_TOTAL_CHARS = 100_000;
 
         // ── Valid value sets ──
         public static readonly HashSet<string> VALID_THINKING =

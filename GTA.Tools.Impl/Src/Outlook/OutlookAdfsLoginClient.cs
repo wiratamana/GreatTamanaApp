@@ -1,4 +1,4 @@
-﻿
+
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -42,12 +42,9 @@ public sealed class OutlookAdfsLoginClient : IDisposable
         _handler.CookieContainer.Add(new Cookie("SSOCOOKIEPULLED", "1", "/", "login.microsoftonline.com"));
         _handler.CookieContainer.Add(new Cookie("AADSSO", "NA|NoExtension", "/", "login.microsoftonline.com"));
 
-        if (useSystemProxyWithDefaultCredentials)
-        {
-            _handler.UseProxy = true;
-            _handler.DefaultProxyCredentials = CredentialCache.DefaultCredentials;
-        }
-        _http = new HttpClient(_handler) { Timeout = TimeSpan.FromSeconds(30) };
+        // Corporate proxy (Windows settings, used directly) + TLS 1.2 + retries + one log line per HTTP call (see Common\CorporateNet.cs).
+        // A login flow can be repeated safely, so POSTs are retried too (retryAllMethods).
+        _http = CorporateNet.CreateClient(_handler, _log, retryAllMethods: true, configureProxy: useSystemProxyWithDefaultCredentials);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
         _http.DefaultRequestHeaders.Add("Accept-Language", "ja,en-US;q=0.9,en;q=0.8");

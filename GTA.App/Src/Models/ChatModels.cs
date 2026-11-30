@@ -51,6 +51,9 @@ public class DisplayPromptInjection
     public List<string>   ToolNamesToLoad { get; set; } = new();
     public DateTimeOffset Timestamp       { get; set; } = DateTimeOffset.Now;
 
+    /// <summary>True when the app made this message itself (Task automation). False = a real user typed it in the 💉 Inject window.</summary>
+    public bool           FromAutomation  { get; set; } = false;
+
     /// <summary>Monotonically-increasing position of this event within the current turn — assigned when LlmChatWindow.AddInjectionWidget records it.</summary>
     public int             SequenceIndex  { get; set; } = 0;
 }
@@ -84,6 +87,8 @@ public class DisplaySubAgentDispatch
 
     /// <summary>The sub agent's own final 'message'.</summary>
     public string Message { get; set; } = string.Empty;
+    /// <summary>"" = a normal Sub Agent (dispatch_sub_agent). "worker" = a Worker (dispatch_sub_agent called by a Sub Agent). "gemini" = a Gemini session (summon_gemini). Only changes how the report card looks.</summary>
+    public string Provider { get; set; } = string.Empty;
 
     /// <summary>Monotonically-increasing position of this event within the current turn — assigned when LlmChatWindow.AddSubAgentDispatchWidget records it.</summary>
     public int    SequenceIndex { get; set; } = 0;
@@ -111,6 +116,16 @@ public class DisplayRound
 
     /// <summary>Seconds spent waiting on the model call of this round (null when unknown).</summary>
     public double?        ElapsedSeconds { get; set; } = null;
+
+    /// <summary>
+    /// How long the WHOLE round took, from its start (<see cref="Timestamp"/>) until its tools were done and the next
+    /// round was about to start: model call + tools. A pause between two rounds is NOT counted.
+    /// Null while the round runs, and for chats saved before this field existed.
+    /// </summary>
+    public double?        DurationSeconds { get; set; } = null;
+
+    /// <summary>True only while the round runs in this app session (never saved). Tells "still running" from "not recorded" in the popup.</summary>
+    public bool           IsLive          { get; set; } = false;
 
     // ── Cache keep-alive (pings sent while this round's tools ran a long time; shown as a note + in the hover popup) ──
 
@@ -176,6 +191,25 @@ public class TaskUnit
     /// <summary>Tool names pre-loaded ONLY for THIS step's own prompt — only meaningful for Kind == Prompt.</summary>
     public List<string> PreloadedToolNames { get; set; } = new();
 
+    /// <summary>The effort levels a Prompt step can pick, lowest to highest.</summary>
+    public static readonly string[] EffortLevels = { "low", "medium", "high", "xhigh", "max" };
+
+    /// <summary>Default effort of a Prompt step.</summary>
+    public const string DefaultEffort = "xhigh";
+
+    /// <summary>
+    /// Reasoning effort for THIS step's prompt — only meaningful for Kind == Prompt. One of <see cref="EffortLevels"/>.
+    /// Used on Claude models ONLY. On GPT / Gemini the value is ignored (the agent's own effort is used).
+    /// </summary>
+    public string Effort { get; set; } = DefaultEffort;
+
+    /// <summary>Returns a valid effort level (lower-case); anything unknown or empty becomes <see cref="DefaultEffort"/>.</summary>
+    public static string NormalizeEffort(string? value)
+    {
+        string v = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return Array.IndexOf(EffortLevels, v) >= 0 ? v : DefaultEffort;
+    }
+
     public string? ChildSessionId { get; set; } = null;
 
     /// <summary>0 for a normal top-level step (shown as "Task N" everywhere — N derived from this unit's plain array position).</summary>
@@ -229,6 +263,12 @@ public class ChatMessage
     public string?     ModelName { get; set; } = null;
 
     public double?      CostUsd   { get; set; } = null;
+
+    /// <summary>
+    /// When the agentic loop of this assistant turn finished (the "Session total" row shows start → end).
+    /// Null while it runs, and for chats saved before this field existed. The turn START is <see cref="Timestamp"/>.
+    /// </summary>
+    public DateTimeOffset? TurnEndedAt { get; set; } = null;
 }
 
 /// <summary>A named conversation session.</summary>

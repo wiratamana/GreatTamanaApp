@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
@@ -84,7 +84,7 @@ public partial class LlmChatWindow : Window
     private ComboBox? _backendSelectorCombo;
 
     /// <summary>Well-known backend display names shown in the UI ComboBox.</summary>
-    private static readonly string[] BACKENDS = ["Claude", "GPT (gpt-6.1-sol)", "Gemini (gemini-3.7-flash)"];
+    private static readonly string[] BACKENDS = ["Claude", "GPT (gpt-6.1-sol)", "Gemini (gemini-4-carbon)"];
 
     // ── Agent selector ────────────────────────────────────────────────────────
     private AgentDefinition _selectedAgent = AgentRegistry.DefaultAgent;

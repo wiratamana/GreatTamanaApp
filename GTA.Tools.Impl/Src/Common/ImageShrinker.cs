@@ -52,7 +52,10 @@ public static class ImageShrinker
     /// Returns the image unchanged when it is already small enough. Otherwise returns a smaller PNG / JPEG.
     /// Never throws.
     /// </summary>
-    public static ShrinkResult Shrink(byte[] bytes, string mediaType)
+    public static ShrinkResult Shrink(byte[] bytes, string mediaType) => Shrink(bytes, mediaType, MaxBytes);
+
+    /// <summary>Same, with an own byte limit (used to make history images lighter than the API limit).</summary>
+    public static ShrinkResult Shrink(byte[] bytes, string mediaType, int maxBytes)
     {
         var result = new ShrinkResult
         {
@@ -69,9 +72,9 @@ public static class ImageShrinker
                 if (codec == null)
                 {
                     // Not an image Skia can read. We can not judge it. Only the byte size is known.
-                    result.IsOversize = bytes.Length > MaxBytes;
+                    result.IsOversize = bytes.Length > maxBytes;
                     if (result.IsOversize)
-                        result.Error = $"the image format is not readable and the file is {bytes.Length / 1024} KB (limit {MaxBytes / 1024} KB)";
+                        result.Error = $"the image format is not readable and the file is {bytes.Length / 1024} KB (limit {maxBytes / 1024} KB)";
                     return result;
                 }
                 w = codec.Info.Width;
@@ -82,7 +85,7 @@ public static class ImageShrinker
             result.OrigHeight = result.NewHeight = h;
 
             bool tooBig   = Math.Max(w, h) > MaxLongEdge;
-            bool tooHeavy = bytes.Length > MaxBytes;
+            bool tooHeavy = bytes.Length > maxBytes;
             result.IsOversize = tooBig || tooHeavy;
             if (!result.IsOversize) return result;
 
@@ -117,7 +120,7 @@ public static class ImageShrinker
                 for (int attempt = 0; attempt < 8; attempt++)
                 {
                     encoded = Encode(current, useJpeg, quality);
-                    if (encoded.Length <= MaxBytes) break;
+                    if (encoded.Length <= maxBytes) break;
 
                     if (!useJpeg)
                     {
@@ -137,7 +140,7 @@ public static class ImageShrinker
                     }
                 }
 
-                if (encoded == null || encoded.Length > MaxBytes)
+                if (encoded == null || encoded.Length > maxBytes)
                 {
                     result.Error = "the image is still too big after resizing";
                     return result;
@@ -209,6 +212,11 @@ public static class ImageHistoryGuard
     private static readonly ConditionalWeakTable<JsonNode, object> Checked = new();
     private static readonly object Marker = new();
 
+    /// <summary>
+    /// Soft size target for an image that sits in the history. Bigger images are re-encoded (JPEG) to get under it, if possible.
+    /// </summary>
+    private const int HistoryImageSoftMaxBytes = 400_000;
+
     /// <summary>Returns how many images were changed or replaced. Never throws.</summary>
     public static int ShrinkOversizedImages(JsonArray messages, IAgentLogger? logger)
     {
@@ -261,6 +269,10 @@ public static class ImageHistoryGuard
 
         ShrinkResult r = ImageShrinker.Shrink(bytes, media);
 
+        int    result   = 0;
+        byte[] curBytes = bytes;
+        string curMedia = media;
+
         if (r.Changed)
         {
             source["data"]       = Convert.ToBase64String(r.Bytes);
@@ -268,10 +280,11 @@ public static class ImageHistoryGuard
             logger?.LogInfo(
                 $"[image guard] image shrunk: {r.OrigWidth}x{r.OrigHeight} px / {r.OrigBytes / 1024} KB  ->  " +
                 $"{r.NewWidth}x{r.NewHeight} px / {r.Bytes.Length / 1024} KB.");
-            return 1;
+            curBytes = r.Bytes;
+            curMedia = r.MediaType;
+            result   = 1;
         }
-
-        if (r.IsOversize && r.Error != null)
+        else if (r.IsOversize && r.Error != null)
         {
             // We can not fix it, and the API would refuse the WHOLE request because of this one image.
             // Better to drop the image and tell the model, than to lose the whole turn.
@@ -289,7 +302,26 @@ public static class ImageHistoryGuard
             return 1;
         }
 
-        return 0;
+        // Second step: the image is valid for the API, but the WHOLE history is uploaded again on every call.
+        // 20+ screenshots of ~1.3 MB = 50+ MB per request, which a slow proxy can not upload in time. The model
+        // looks at ~1568 px anyway, so a lighter copy (JPEG) loses almost nothing. Done once per image, in place,
+        // so the history stays the same on the next calls (the prompt cache is not broken again and again).
+        // The original file stays untouched in the session "evidence" folder. A failure here is never fatal: keep the image.
+        if (curBytes.Length > HistoryImageSoftMaxBytes)
+        {
+            ShrinkResult s = ImageShrinker.Shrink(curBytes, curMedia, HistoryImageSoftMaxBytes);
+            if (s.Changed && s.Bytes.Length < curBytes.Length)
+            {
+                source["data"]       = Convert.ToBase64String(s.Bytes);
+                source["media_type"] = s.MediaType;
+                logger?.LogInfo(
+                    $"[image guard] history image made lighter: {s.OrigWidth}x{s.OrigHeight} px / {curBytes.Length / 1024} KB  ->  " +
+                    $"{s.NewWidth}x{s.NewHeight} px / {s.Bytes.Length / 1024} KB.");
+                result = 1;
+            }
+        }
+
+        return result;
     }
 
     private static bool TryGetString(JsonObject obj, string key, out string? value)

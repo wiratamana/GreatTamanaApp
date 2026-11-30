@@ -25,7 +25,17 @@ namespace GTA.Core
         private static string ConfigPath =>
             Path.Combine(AppContext.BaseDirectory, "Config", "model_pricing.ini");
 
-        /// <summary>Look up the pricing entry for <paramref name="modelName"/>.</summary>
+        /// <summary>
+        /// Size limit of the normal price tier. When the "Total Prompt Size" of ONE call is bigger than this,
+        /// the section <c>[model-over-100k]</c> of the ini is used (if the file has it). Total Prompt Size =
+        /// input_tokens + cache_read_input_tokens + cache_creation_input_tokens (see <see cref="TokenUsage.PromptTokens"/>).
+        /// </summary>
+        public const long HighPromptThresholdTokens = 100_000;
+
+        /// <summary>Added to the model name to get the section of the high-prompt tier, for example "claude-haiku-5-5-over-100k".</summary>
+        public const string HighPromptSectionSuffix = "-over-100k";
+
+        /// <summary>Look up the pricing entry for <paramref name="modelName"/> (normal tier only).</summary>
         public static bool TryGetPrice(string? modelName, out ModelPriceEntry entry)
         {
             entry = default;
@@ -36,23 +46,68 @@ namespace GTA.Core
         }
 
         /// <summary>
-        /// Compute the USD cost of one <see cref="TokenUsage"/> snapshot for <paramref name="modelName"/>.
-        /// Cache writes are split: the 5-minute part uses CacheWrite, the 1-hour part uses CacheWrite1h.
+        /// Look up the pricing entry that applies to ONE call: the "-over-100k" section when the prompt of that call is
+        /// bigger than <see cref="HighPromptThresholdTokens"/> and the ini has such a section for the model, else the normal one.
         /// </summary>
-        public static bool TryComputeCost(string? modelName, TokenUsage usage, out double costUsd)
+        public static bool TryGetPriceForCall(string? modelName, TokenUsage call, out ModelPriceEntry entry)
         {
-            costUsd = 0;
-            if (!TryGetPrice(modelName, out ModelPriceEntry p)) return false;
+            entry = default;
+            if (string.IsNullOrWhiteSpace(modelName)) return false;
 
+            var    table = LoadTable();
+            string name  = modelName.Trim();
+
+            if (call.PromptTokens > HighPromptThresholdTokens &&
+                table.TryGetValue(name + HighPromptSectionSuffix, out entry))
+                return true;
+
+            return table.TryGetValue(name, out entry);
+        }
+
+        private static double Compute(ModelPriceEntry p, TokenUsage usage)
+        {
             int write1h = Math.Clamp(usage.CacheCreation1hInputTokens, 0, usage.CacheCreationInputTokens);
             int write5m = usage.CacheCreationInputTokens - write1h;
 
-            costUsd =
+            return
                 usage.InputTokens              / 1_000_000.0 * p.InputPerMTok       +
                 usage.OutputTokens             / 1_000_000.0 * p.OutputPerMTok      +
                 write5m                        / 1_000_000.0 * p.CacheWritePerMTok  +
                 write1h                        / 1_000_000.0 * p.CacheWrite1hPerMTok +
                 usage.CacheReadInputTokens     / 1_000_000.0 * p.CacheReadPerMTok;
+        }
+
+        /// <summary>
+        /// Prices ONE finished model call (right after it ends) and stores the dollars inside the returned usage, so every
+        /// sum made later (a turn, a Sub Agent with its Workers) keeps the right model and the right tier.
+        /// Returns <paramref name="call"/> unchanged when it is already priced, is empty, or the model has no price.
+        /// Pass ONE call only: the tier is chosen from the prompt size of what you pass.
+        /// </summary>
+        public static TokenUsage WithCost(string? modelName, TokenUsage call)
+        {
+            if (call.PricedTokens > 0 || call.AllTokens == 0) return call;
+            if (!TryGetPriceForCall(modelName, call, out ModelPriceEntry p)) return call;
+            return call with { CostUsd = Compute(p, call), PricedTokens = call.AllTokens };
+        }
+
+        /// <summary>
+        /// USD cost of a <see cref="TokenUsage"/> (one call or a sum of calls).
+        /// If every call inside was priced at its own model + tier (<see cref="WithCost"/>), that stored sum is returned.
+        /// Otherwise (old saved chat, a model that was not priced) the cost is computed from <paramref name="modelName"/>;
+        /// then the tier is chosen from the prompt size of the value passed in, which is only right for ONE call.
+        /// Cache writes are split: the 5-minute part uses CacheWrite, the 1-hour part uses CacheWrite1h.
+        /// </summary>
+        public static bool TryComputeCost(string? modelName, TokenUsage usage, out double costUsd)
+        {
+            costUsd = 0;
+            if (usage.PricedTokens > 0 && usage.PricedTokens >= usage.AllTokens)
+            {
+                costUsd = usage.CostUsd;
+                return true;
+            }
+
+            if (!TryGetPriceForCall(modelName, usage, out ModelPriceEntry p)) return false;
+            costUsd = Compute(p, usage);
             return true;
         }
 

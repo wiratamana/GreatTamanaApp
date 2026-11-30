@@ -370,6 +370,7 @@ public static partial class ConversationPersistence
                         Files           = files,
                         ToolNamesToLoad = toolNames,
                         Timestamp       = piTs,
+                        FromAutomation  = piObj["fromAutomation"]?.GetValue<bool>() ?? false,
                         SequenceIndex   = piObj["sequenceIndex"]?.GetValue<int>() ?? 0,
                     });
                 }
@@ -405,6 +406,7 @@ public static partial class ConversationPersistence
                         Task          = sadObj["task"]?.GetValue<string>()          ?? string.Empty,
                         Success       = sadObj["success"]?.GetValue<bool>()         ?? false,
                         Message       = sadObj["message"]?.GetValue<string>()       ?? string.Empty,
+                        Provider      = sadObj["provider"]?.GetValue<string>()      ?? string.Empty,
                         SequenceIndex = sadObj["sequenceIndex"]?.GetValue<int>()    ?? 0,
                     });
                 }
@@ -431,6 +433,7 @@ public static partial class ConversationPersistence
                         Timestamp      = rdTs,
                         CostUsd        = rdObj["costUsd"]?.GetValue<double>(),
                         ElapsedSeconds = rdObj["elapsedSeconds"]?.GetValue<double>(),
+                        DurationSeconds = rdObj["durationSeconds"]?.GetValue<double>(),
                         KeepAlivePings      = rdObj["keepAlivePings"]?.GetValue<int>()        ?? 0,
                         KeepAliveFailures   = rdObj["keepAliveFailures"]?.GetValue<int>()     ?? 0,
                         KeepAliveReadTokens = rdObj["keepAliveReadTokens"]?.GetValue<int>()   ?? 0,
@@ -449,6 +452,8 @@ public static partial class ConversationPersistence
                             CacheCreation1hInputTokens = ruObj["cacheCreation1hInputTokens"]?.GetValue<int>() ?? 0,
                             CacheReadInputTokens       = ruObj["cacheReadInputTokens"]?.GetValue<int>()       ?? 0,
                             CacheTtl1h                 = ruObj["cacheTtl1h"]?.GetValue<bool>()                ?? false,
+                            CostUsd                    = ruObj["pricedCostUsd"]?.GetValue<double>()           ?? 0,
+                            PricedTokens               = ruObj["pricedTokens"]?.GetValue<long>()              ?? 0,
                         };
                     }
 
@@ -488,6 +493,8 @@ public static partial class ConversationPersistence
                     CacheCreation1hInputTokens = tuObj["cacheCreation1hInputTokens"]?.GetValue<int>() ?? 0,
                     CacheReadInputTokens       = tuObj["cacheReadInputTokens"]?.GetValue<int>()       ?? 0,
                     CacheTtl1h                 = tuObj["cacheTtl1h"]?.GetValue<bool>()                ?? false,
+                    CostUsd                    = tuObj["pricedCostUsd"]?.GetValue<double>()           ?? 0,
+                    PricedTokens               = tuObj["pricedTokens"]?.GetValue<long>()              ?? 0,
                 };
             }
 
@@ -496,6 +503,9 @@ public static partial class ConversationPersistence
 
             if (obj["costUsd"] != null)
                 msg.CostUsd = obj["costUsd"]!.GetValue<double>();
+
+            if (DateTimeOffset.TryParse(obj["turnEndedAt"]?.GetValue<string>(), out DateTimeOffset turnEnd))
+                msg.TurnEndedAt = turnEnd;
 
             return msg;
         }
@@ -559,6 +569,7 @@ public static partial class ConversationPersistence
                     WaitUntil             = waitUntil,
                     Attachments           = attachments,
                     PreloadedToolNames    = preloadedTools,
+                    Effort                = TaskUnit.NormalizeEffort(obj["effort"]?.GetValue<string>()),
                     ChildSessionId        = childSessionId,
                     SubTaskNumber         = obj["subTaskNumber"]?.GetValue<int>() ?? 0,
                     ChainTaskSessionId    = chainTaskSessionId,

@@ -17,6 +17,7 @@ public class App : Application
 
 #if !CO_WORKER_USE
     private TcpCommandServer? _tcpServer;
+    private HttpApiServer?    _httpServer;
 #endif
 
     public override void Initialize() => Styles.Add(new FluentTheme());
@@ -26,6 +27,9 @@ public class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             ToastNotifier.Register();
+
+            // ⚙ Settings switches (context_shrink, Workers). Before the window: it reads them while it builds the tool list.
+            FeatureFlags.Load();
 
             var window = new LlmChatWindow();
             desktop.MainWindow = window;
@@ -68,6 +72,19 @@ public class App : Application
                 ? $"TcpCommandServer listening on 127.0.0.1:{TcpCommandServer.Port}"
                 : $"⚠ TcpCommandServer NOT started: port {TcpCommandServer.Port} is in use (another instance running?). TCP commands are unavailable in this instance.");
             window.AppendLog($"Screenshot dir → {ScreenshotOutputDir}");
+
+            // HTTP + JSON API (tools\gta-cli.ps1). Token protected, 127.0.0.1 only. Off with --no-http or GTA_HTTP=0.
+            if (HttpApiServer.IsDisabled())
+            {
+                window.AppendLog("HttpApiServer disabled (--no-http / GTA_HTTP=0).");
+            }
+            else
+            {
+                _httpServer = new HttpApiServer(window);
+                window.AppendLog(_httpServer.Start()
+                    ? $"HttpApiServer listening on http://127.0.0.1:{_httpServer.Port}/  (token + port in {HttpApiServer.DiscoveryDir})"
+                    : "⚠ HttpApiServer NOT started (no free port). The HTTP API is unavailable in this instance.");
+            }
 #endif
 
             desktop.ShutdownRequested += async (_, _) =>
@@ -78,6 +95,7 @@ public class App : Application
 
 #if !CO_WORKER_USE
                 _tcpServer?.Dispose();
+                _httpServer?.Dispose();   // also deletes its discovery file
 #endif
                 await System.Threading.Tasks.Task.CompletedTask;
                 SessionFileLogger.Log("Servers disposed.");

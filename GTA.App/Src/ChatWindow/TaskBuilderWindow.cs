@@ -632,6 +632,7 @@ public sealed class TaskBuilderWindow : Window
         WaitUntil          = u.WaitUntil,
         Attachments        = new List<string>(u.Attachments),
         PreloadedToolNames = new List<string>(u.PreloadedToolNames),
+        Effort             = u.Effort,
     };
 
     private static string TruncateForSummary(string text)

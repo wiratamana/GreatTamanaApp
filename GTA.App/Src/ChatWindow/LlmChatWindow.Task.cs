@@ -396,7 +396,8 @@ public partial class LlmChatWindow
                     {
                         child.Runtime.EnqueueInjection(new PendingInjection
                         {
-                            Text = runtime.TaskRestartInjectionMessage,
+                            Text   = runtime.TaskRestartInjectionMessage,
+                            Source = InjectionSource.Automation,   // made by restart_task, NOT typed by the user
                         });
                         runtime.TaskRestartInjectionMessage = null;
                         runtime.TaskRestartTargetIndex      = -1;
@@ -408,7 +409,8 @@ public partial class LlmChatWindow
                         {
                             child.Runtime.EnqueueInjection(new PendingInjection
                             {
-                                Text = forwardedMessage,
+                                Text   = forwardedMessage,
+                                Source = InjectionSource.Automation,   // made by forward_report, NOT typed by the user
                             });
                         }
                         runtime.TaskForwardMessageQueue.Clear();
@@ -421,6 +423,9 @@ public partial class LlmChatWindow
                         ? unit.PreloadedToolNames
                         : null;
 
+                    // This step's own effort. RunLlmAsync applies it on Claude models only (GPT / Gemini ignore it).
+                    // Set before BOTH branches below, so a resumed (paused) step uses it too.
+                    child.Runtime.TaskStepEffort = TaskUnit.NormalizeEffort(unit.Effort);
                     if (childResume != null)
                     {
                         // This step's turn was paused in the middle (see LlmChatWindow.PauseDump.cs): continue it.
@@ -743,6 +748,9 @@ public partial class LlmChatWindow
                 Kind               = TaskUnitKind.Prompt,
                 PromptText         = prompt,
                 PreloadedToolNames = inheritedTools,
+                Effort             = curIdx < parentTask.TaskUnits.Count
+                    ? parentTask.TaskUnits[curIdx].Effort
+                    : TaskUnit.DefaultEffort,
             };
 
             if (insertNext)
@@ -879,7 +887,27 @@ public partial class LlmChatWindow
         session.IsTask &&
         (session.Runtime.TaskCurrentUnitIndex >= 0 ||
          session.Runtime.TaskLoopActive ||                 // also while it holds in front of its FIRST step (paused)
-         session.Runtime.RestoredPause != null);           // paused in the pause file: it will continue, so it is not "finished"
+         session.Runtime.RestoredPause != null ||          // paused in the pause file: it will continue, so it is not "finished"
+         HasProcessingStepChat(session));                  // a step chat of this Task runs (e.g. continued after a restart)
+
+    /// <summary>True when a step chat of this Task is running a turn right now, even if the Task loop itself is not active.</summary>
+    private bool HasProcessingStepChat(ChatSession task) =>
+        _sessions.Any(c => c.ParentTaskId == task.Id && c.ParentSessionId == null && c.Runtime.IsProcessing);
+
+    /// <summary>0-based index of the step a running Task is on now (loop index, or the step whose chat is running). -1 = unknown.</summary>
+    internal int GetRunningTaskStepIndex(ChatSession task)
+    {
+        int idx = task.Runtime.TaskCurrentUnitIndex;
+        if (idx >= 0) return idx;
+
+        var child = _sessions.FirstOrDefault(c => c.ParentTaskId == task.Id && c.ParentSessionId == null && c.Runtime.IsProcessing);
+        if (child != null)
+        {
+            int found = task.TaskUnits.FindIndex(u => u.ChildSessionId == child.Id);
+            if (found >= 0) return found;
+        }
+        return -1;
+    }
 
     /// <summary>Every session currently satisfying IsTaskSessionStillRunning right now</summary>
     internal List<ChatSession> GetCurrentlyRunningTaskSessions(string? excludeSessionId = null) =>

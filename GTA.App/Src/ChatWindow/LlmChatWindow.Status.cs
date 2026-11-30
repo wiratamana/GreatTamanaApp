@@ -39,6 +39,14 @@ public partial class LlmChatWindow
             SessionFileLogger.Log("STATUS", text);
         else
             SessionFileLogger.LogVerbose("STATUS", text);
+
+        // Remember failures for the remote API (first line + later lines, capped). Reset at the start of the next turn.
+        if (text.StartsWith("✗"))
+        {
+            string? prev = session.Runtime.LastTurnErrorText;
+            string  next = prev == null ? text : prev + " | " + text;
+            session.Runtime.LastTurnErrorText = next.Length > 800 ? next[..800] : next;
+        }
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(() => AddStatusLineCore(session, text));
@@ -112,15 +120,19 @@ public partial class LlmChatWindow
         bool running = session != null &&
                        (IsSessionRunning(session) || (owner != null && owner.Runtime.RestoredPause != null));
 
-        // While paused the input box stays usable: the user can queue 💉 injections for the next round.
-        bool paused = owner?.IsPaused ?? false;
+        // While paused (or while the global ⏸ Pause is on) NO new chat message can be sent: the input box, ➤ Send and ⑂ Fork
+        // are disabled. (Queueing a message for the next round is done in the 💉 Inject window.)
+        // A chat that does not run (e.g. an INTERRUPTED one) is never "paused": the pause only touches what runs.
+        bool paused       = running && (owner?.IsPaused ?? false);
+        bool sendBlocked  = !running && _globalPauseRequested;
 
-        _inputBox.IsEnabled   = paused || !running;
-        _sendButton.IsEnabled = true; // always clickable (stop / send)
-        _sendButton.Content   = running ? "⏹" : "➤";
+        _inputBox.IsEnabled        = !running && !sendBlocked;
+        _sendButton.IsEnabled      = !sendBlocked;
+        _forkSendButton.IsEnabled  = !sendBlocked;
+        _sendButton.Content        = running ? "⏹" : "➤";
         ToolTip.SetTip(_sendButton, running
             ? (paused ? "Stop — throws the paused work away" : "Stop")
-            : null);
+            : (sendBlocked ? "Everything is paused. Click ▶ Resume at the top right first." : null));
 
         UiTheme.StyleButton(_sendButton,
             running ? ColRunningRed : ColAccent,
@@ -148,6 +160,15 @@ public partial class LlmChatWindow
         }
 
         var runtime = session.Runtime;
+
+        // The agentic loop is done: the last round ends now, and the whole turn ends now ("Session total" shows start + duration).
+        if (isFinal)
+        {
+            DateTimeOffset endedAt = DateTimeOffset.Now;
+            CloseCurrentRound(session, endedAt);
+            if (runtime.CurrentTurnMessage != null)
+                runtime.CurrentTurnMessage.TurnEndedAt = endedAt;
+        }
 
         // A turn that was resumed after an app restart continues in the same bubble: the loop only knows the usage of
         // the part AFTER the resume, so the part before it (saved in the bubble) is added to the final total.
@@ -186,7 +207,7 @@ public partial class LlmChatWindow
         }
         else
         {
-            var row = BuildTokenUsageRow(usage, isFinal, rowCostUsd);
+            var row = BuildTokenUsageRow(usage, isFinal, rowCostUsd, isFinal ? runtime.CurrentTurnMessage : null);
             if (runtime.CurrentTurnContentPanel != null)
                 runtime.CurrentTurnContentPanel.Children.Add(row);
             else
@@ -194,6 +215,33 @@ public partial class LlmChatWindow
         }
 
         ScrollToBottom(session);
+    }
+
+    /// <summary>
+    /// A batch of dispatched Sub Agents finished (each one already includes its own Workers). Adds their tokens to the running total
+    /// of this turn and to the saved message, so the "Session total" = this chat + all Sub Agents + all Workers, and a pause that
+    /// is saved afterwards keeps it. The per-round numbers (the round's hover popup) are NOT touched. Safe to call from any thread.
+    /// </summary>
+    public void AddDispatchedUsage(ChatSession session, TokenUsage usage)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => AddDispatchedUsage(session, usage));
+            return;
+        }
+
+        var runtime = session.Runtime;
+        runtime.CurrentTurnUsageTotal = runtime.CurrentTurnUsageTotal + usage;
+
+        if (runtime.CurrentTurnMessage != null)
+        {
+            runtime.CurrentTurnMessage.ModelName = runtime.CurrentTurnModelName;
+            runtime.CurrentTurnMessage.Usage     = runtime.CurrentTurnUsageTotal;
+            runtime.CurrentTurnMessage.CostUsd   = ModelPricing.TryComputeCost(
+                runtime.CurrentTurnModelName, runtime.CurrentTurnUsageTotal, out double totalCostUsd)
+                ? totalCostUsd
+                : (double?)null;
+        }
     }
 
     // ── Cache keep-alive: visible note on the round ───────────────────────────────
@@ -222,7 +270,8 @@ public partial class LlmChatWindow
             : "⚠ Cache keep-alive did not work";
 
         if (r.KeepAliveFailures > 0)
-            text += $" · ⚠ {r.KeepAliveFailures} failed" + (string.IsNullOrEmpty(r.KeepAliveLastError) ? "" : $": {r.KeepAliveLastError}");
+            text += $" · ⚠ {r.KeepAliveFailures} ping problem{(r.KeepAliveFailures == 1 ? "" : "s")}" +
+                    (string.IsNullOrEmpty(r.KeepAliveLastError) ? "" : $" — last: {r.KeepAliveLastError}");
         return text;
     }
 
@@ -245,7 +294,9 @@ public partial class LlmChatWindow
         if (record == null) return;
 
         // A ping that worked but read NOTHING from the cache did not help: the cache was already gone, or the prefix differs.
-        bool hit = ok && usage.CacheReadInputTokens > 0;
+        // The ping that makes the 1-hour entry (Claude waits for Gemini) is a success even when it read little or nothing.
+        bool madeOneHour = ok && error != null && error.StartsWith(CacheKeepAliveNotes.OneHourCreated, StringComparison.Ordinal);
+        bool hit = ok && (usage.CacheReadInputTokens > 0 || madeOneHour);
 
         if (ok)
         {
@@ -256,12 +307,17 @@ public partial class LlmChatWindow
         if (hit)
         {
             record.KeepAlivePings++;
+
+            // A failed ping before this one, now fixed by the immediate retry: keep the story in the line ("... → RECOVERED ...").
+            if (!madeOneHour && !string.IsNullOrEmpty(error) && !string.IsNullOrEmpty(record.KeepAliveLastError))
+                record.KeepAliveLastError += " → " + error;
         }
         else
         {
             record.KeepAliveFailures++;
+            // The caller (CacheKeepAlive) says exactly WHY: network error, cache expired after a failed ping, ping too late, ...
             record.KeepAliveLastError = ok
-                ? "the ping read nothing from the cache (it was already expired, or the history changed)"
+                ? (error ?? "the ping found nothing in the cache (it expired, or the history changed)")
                 : error;
         }
 
@@ -321,7 +377,11 @@ public partial class LlmChatWindow
         ScrollToBottom(session);
     }
 
-    internal static Control BuildTokenUsageRow(TokenUsage usage, bool isFinal, double? costUsd)
+    /// <summary>
+    /// The chip row of the tokens. For the FINAL row ("Session total") of a finished turn a second line shows when the
+    /// agentic loop started and how long it took in total (paused time is not counted). <paramref name="turn"/> may be null.
+    /// </summary>
+    internal static Control BuildTokenUsageRow(TokenUsage usage, bool isFinal, double? costUsd, ChatMessage? turn = null)
     {
         string label = isFinal ? "Session total" : "Tokens";
 
@@ -344,7 +404,93 @@ public partial class LlmChatWindow
         };
         row.Children.Add(labelBlock);
         FillTokenChips(row, usage, costUsd);
-        return row;
+
+        double? totalSeconds = isFinal && turn != null ? TurnTotalSeconds(turn) : null;
+        if (totalSeconds == null) return row;
+
+        // Second line: when the whole agentic run started + how long it took.
+        var timeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing     = 4,
+            Margin      = new Thickness(2, 3, 2, 0),
+        };
+        timeRow.Children.Add(new TextBlock
+        {
+            Text              = "⏱ Total time",
+            FontSize          = 10,
+            FontFamily        = new FontFamily("Consolas, Courier New, monospace"),
+            Foreground        = ColMuted,
+            Opacity           = 0.85,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin            = new Thickness(0, 0, 3, 0),
+        });
+        timeRow.Children.Add(MakeTokenChip("Started", FormatStamp(turn!.Timestamp),            Color.FromRgb(120, 195, 205)));
+        timeRow.Children.Add(MakeTokenChip("Took",    FormatDuration(totalSeconds.Value),      Color.FromRgb(185, 155, 240)));
+        double paused = TurnPausedSeconds(turn);
+        if (paused >= 1)
+            timeRow.Children.Add(MakeTokenChip("Pause", FormatDuration(paused) + " not counted", Color.FromRgb(150, 150, 170)));
+
+        var both = new StackPanel { Orientation = Orientation.Vertical, Spacing = 0 };
+        both.Children.Add(row);
+        both.Children.Add(timeRow);
+        return both;
+    }
+
+    // ── Time helpers (round popup + "Session total" row) ──────────────────────────
+
+    /// <summary>"yy-MM-dd HH:mm" in local time, e.g. "26-11-20 12:31".</summary>
+    internal static string FormatStamp(DateTimeOffset t) =>
+        t.ToLocalTime().ToString("yy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>"4.2s", "3m 07s", "1h 05m 12s".</summary>
+    internal static string FormatDuration(double seconds)
+    {
+        if (seconds < 0) seconds = 0;
+        if (seconds < 60) return $"{seconds:F1}s";
+        var t = TimeSpan.FromSeconds(Math.Round(seconds));
+        return t.TotalHours >= 1
+            ? $"{(int)t.TotalHours}h {t.Minutes:D2}m {t.Seconds:D2}s"
+            : $"{t.Minutes}m {t.Seconds:D2}s";
+    }
+
+    /// <summary>Seconds this turn spent paused (a pause widget that was resumed): the time between ⏸ and ▶, also across an app restart.</summary>
+    internal static double TurnPausedSeconds(ChatMessage m)
+    {
+        double paused = 0;
+        foreach (var p in m.PauseMarkers)
+            if (p.ResumedAt.HasValue)
+                paused += Math.Max(0, (p.ResumedAt.Value - p.PausedAt).TotalSeconds);
+        return paused;
+    }
+
+    /// <summary>
+    /// Total time the agentic loop needed for this turn: start (the bubble's timestamp) to end, minus the time it was
+    /// paused. Null while the turn runs and for chats saved before this feature.
+    /// </summary>
+    internal static double? TurnTotalSeconds(ChatMessage m)
+    {
+        if (!m.TurnEndedAt.HasValue) return null;
+        double total = (m.TurnEndedAt.Value - m.Timestamp).TotalSeconds - TurnPausedSeconds(m);
+        return Math.Max(0, total);
+    }
+
+    /// <summary>
+    /// Fixes the duration of the current round (model call + tools) at <paramref name="end"/> and refreshes its hover popup.
+    /// Does nothing when there is no round or its duration is already known.
+    /// </summary>
+    private void CloseCurrentRound(ChatSession session, DateTimeOffset end)
+    {
+        var runtime = session.Runtime;
+        var rec     = runtime.CurrentRoundRecord;
+        if (rec == null || rec.DurationSeconds.HasValue) return;
+
+        if (end < rec.Timestamp) end = rec.Timestamp;
+        rec.DurationSeconds = (end - rec.Timestamp).TotalSeconds;
+        rec.IsLive          = false;
+
+        if (runtime.CurrentRoundBadge != null)
+            ToolTip.SetTip(runtime.CurrentRoundBadge, BuildRoundTooltip(rec));
     }
 
     private static void FillTokenChips(Panel host, TokenUsage usage, double? costUsd)
@@ -411,7 +557,12 @@ public partial class LlmChatWindow
         {
             string logsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "logs");
             Directory.CreateDirectory(logsDir);
-            string filePath = System.IO.Path.Combine(logsDir, "token_costs.txt");
+            // A Sub Agent / Worker chat is already INSIDE the session total of the chat that dispatched it (that total = main chat +
+            // all Sub Agents + all their Workers). Its line goes to a file of its own, so summing token_costs.txt
+            // (publish\logs\Calc-DailyCost.ps1) does not count the same tokens twice. A Gemini session is NOT part of any total.
+            bool insideParentTotal = session.ParentSessionId != null &&
+                                     !(session.Title ?? string.Empty).StartsWith(GeminiTitlePrefix, StringComparison.Ordinal);
+            string filePath = System.IO.Path.Combine(logsDir, insideParentTotal ? "token_costs_nested.txt" : "token_costs.txt");
 
             string costText = costUsd.HasValue ? $"${costUsd.Value:0.0000}" : "N/A";
             string modelText = string.IsNullOrWhiteSpace(modelName) ? "(unknown)" : modelName;
@@ -449,6 +600,9 @@ public partial class LlmChatWindow
             Dispatcher.UIThread.Post(() => FinishSessionTurn(session));
             return;
         }
+
+        // Turn over (done, stopped or failed): the round that was open ends now (no-op when the final total already closed it).
+        CloseCurrentRound(session, DateTimeOffset.Now);
 
         session.Runtime.ClearAfterTurnFinished();
 

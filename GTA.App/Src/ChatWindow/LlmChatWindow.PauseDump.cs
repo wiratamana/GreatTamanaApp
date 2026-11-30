@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -117,6 +117,47 @@ public partial class LlmChatWindow
 
         return IsTurnSettled(owner);
     }
+
+    /// <summary>The chat turn whose Sub Agents belong to the pause of owner: the chat itself, or the current step chat of a Task.</summary>
+    private ChatSession? PausedTurnOf(ChatSession owner) =>
+        owner.IsTask && owner.Runtime.TaskLoopActive ? CurrentChildOf(owner) : owner;
+
+    /// <summary>
+    /// True when the Sub Agent twin really takes part in the pause of its parent: it runs right now, or it was saved with a
+    /// pause file (after an app start). A Sub Agent that was only INTERRUPTED earlier (killed, app closed) is NOT part of it:
+    /// the pause ignores it.
+    /// </summary>
+    private bool IsSubAgentInPause(ChatSession twin)
+    {
+        if (twin.Runtime.IsProcessing) return true;
+
+        var entry = ResolvePauseOwner(twin).Runtime.RestoredPause;
+        if (entry == null || !twin.TurnInProgress) return false;
+        var turnEntry = entry.Kind == "task" ? entry.Child : entry;
+        return turnEntry != null && turnEntry.HasDispatch;
+    }
+
+    /// <summary>True when this Sub Agent already holds at its OWN fence (the other parallel ones may still be running).</summary>
+    private bool IsSubAgentHeld(ChatSession twin)
+    {
+        var turn = PausedTurnOf(ResolvePauseOwner(twin));
+        return turn != null && turn.Runtime.DispatchTracker.HeldTwinIds().Contains(twin.Id);
+    }
+
+    /// <summary>Adds the "⏸ Currently paused" widget to every Sub Agent of owner that already holds, without waiting for the others.</summary>
+    private void ShowHeldSubAgentPauseMarkers(ChatSession owner)
+    {
+        var turn = PausedTurnOf(owner);
+        if (turn == null) return;
+
+        foreach (string twinId in turn.Runtime.DispatchTracker.HeldTwinIds())
+        {
+            var twin = _sessions.FirstOrDefault(x => x.Id == twinId);
+            if (twin == null) continue;
+            BeginPauseMarker(twin);   // does nothing when the widget is already there
+        }
+    }
+
 
     // ── Request / release ─────────────────────────────────────────────────────
 
@@ -245,7 +286,13 @@ public partial class LlmChatWindow
                 continue;
             }
 
-            if (!IsPauseSettled(s)) continue;
+            if (!IsPauseSettled(s))
+            {
+                // Parallel Sub Agents arrive at their fence one by one: each one shows its "⏸ Currently paused" widget right
+                // away. It does not wait until ALL of them hold.
+                ShowHeldSubAgentPauseMarkers(s);
+                continue;
+            }
 
             PauseEntry? entry = s.IsTask && r.TaskLoopActive ? BuildTaskEntry(s) : BuildTurnEntry(s);
             if (entry == null) continue;
@@ -305,6 +352,11 @@ public partial class LlmChatWindow
             dispatch = r.DispatchTracker.Snapshot();
             if (dispatch == null) return null;
         }
+
+        // Paused at the end of a round: that round is finished (at the fence, before the pause). Fix its duration now,
+        // so the pause time is not counted in it and the saved chat has it.
+        if (atFence)
+            CloseCurrentRound(s, r.LastRoundFenceAt ?? DateTimeOffset.Now);
 
         // What the AI loaded itself with load_tools during this turn belongs to the saved chat (SaveSession writes it).
         KeepAiLoadedTools(r, r.PausableTurnTools, r.PausableBaseToolNames);
@@ -507,6 +559,42 @@ public partial class LlmChatWindow
 
     private void StartFromRestored(ChatSession owner, PauseEntry entry)
     {
+        // A saved "turn" of a Task STEP chat whose Task does not run (after an app start nobody owns it): do NOT run the step
+        // chat alone. Hand it back to its Task, so the Task runs again (and can be chained, paused, cancelled ...).
+        if (entry.Kind == "turn" && owner.ParentTaskId != null)
+        {
+            var parentTask = _sessions.FirstOrDefault(x => x.Id == owner.ParentTaskId && x.IsTask);
+            if (parentTask != null && !IsSessionRunning(parentTask))
+            {
+                int stepIndex = parentTask.TaskUnits.FindIndex(u => u.ChildSessionId == owner.Id);
+                if (stepIndex >= 0 && stepIndex == ComputeHistoricalCompletedThroughIndex(parentTask.TaskUnits))
+                {
+                    owner.IsPaused = false;
+                    owner.Runtime.SetUserPaused(false);
+                    owner.Runtime.PauseDumped   = false;
+                    owner.Runtime.RestoredPause = null;
+
+                    parentTask.IsPaused = false;
+                    parentTask.Runtime.SetUserPaused(false);
+                    parentTask.Runtime.PauseDumped   = false;
+                    parentTask.Runtime.RestoredPause = null;
+
+                    RefreshSidebarBadge(owner);
+                    RefreshSidebarBadge(parentTask);
+                    if (ReferenceEquals(owner, _current) || ReferenceEquals(parentTask, _current)) RefreshChromeForActiveSession();
+
+                    var taskEntry = new PauseEntry
+                    {
+                        Kind            = "task",
+                        SessionId       = parentTask.Id,
+                        TaskResumeIndex = stepIndex,
+                        Child           = entry,
+                    };
+                    _ = RunTaskAsync(parentTask, stepIndex, taskEntry);
+                    return;
+                }
+            }
+        }
         // Nothing runs yet, so only flags have to be cleared before the work is started.
         owner.IsPaused = false;
         owner.Runtime.SetUserPaused(false);

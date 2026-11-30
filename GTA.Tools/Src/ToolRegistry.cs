@@ -68,6 +68,16 @@ namespace GTA.Tools
     }
 
     /// <summary>
+    /// Marks a tool that must REJECT arguments it does not declare with [Parameter] (instead of silently ignoring them).
+    /// Use it where a wrong argument changes the size or meaning of the result, for example read_file (start/length belong
+    /// to read_line). Do NOT put it on a tool that reads optional fields which are not declared.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
+    public sealed class StrictParametersAttribute : Attribute
+    {
+    }
+
+    /// <summary>
     /// Marks a DANGEROUS tool (it changes data on an outside system, e.g. posts a message) so the AI can never
     /// find or load it by itself. Effects: (1) hidden from get_available_tools and load_tools;
     /// (2) TryExecute refuses to run it unless a human put it in the conversation's tool array (Preload Tools).
@@ -98,6 +108,9 @@ namespace GTA.Tools
         /// <summary>Set of tool names carrying <see cref="RecordToLogAttribute"/>.</summary>
         private static readonly HashSet<string> _recordToLogTools =
             new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Set of tool names carrying <see cref="StrictParametersAttribute"/>.</summary>
+        private static readonly HashSet<string> _strictParamTools =
+            new(StringComparer.OrdinalIgnoreCase);
         /// <summary>Tool names that must be registered and callable but hidden from the schema.</summary>
         private static readonly HashSet<string> _hiddenTools =
             new(StringComparer.OrdinalIgnoreCase);
@@ -125,6 +138,21 @@ namespace GTA.Tools
             set => _activeTools.Value = value;
         }
 
+        // ── Which LLM provider runs the current agentic loop ("Claude" / "GPT" / "Gemini") ──
+
+        private static readonly AsyncLocal<string?> _currentProvider = new();
+
+        /// <summary>
+        /// ProviderName of the model that is running the CURRENT agentic loop (set by AgenticLoop, and to "Gemini" by a
+        /// summoned Gemini session). Same call-flow rules as <see cref="ActiveTools"/>. Null = unknown.
+        /// A tool that only works for one model family (read_video = Gemini only) checks this.
+        /// </summary>
+        public static string? CurrentProvider
+        {
+            get => _currentProvider.Value;
+            set => _currentProvider.Value = value;
+        }
+
         // ── Live per-tool progress reporting (see IAgentLogger.LogToolProgress) ──
 
         private static readonly AsyncLocal<Action<string>?> _progressSink = new();
@@ -150,6 +178,7 @@ namespace GTA.Tools
             _toolTags.Clear();
             _fileMutatingTools.Clear();
             _recordToLogTools.Clear();
+            _strictParamTools.Clear();
             var schemaList = new JsonArray();
 
             IEnumerable<MethodInfo> methods = Assembly.GetExecutingAssembly()
@@ -176,6 +205,9 @@ namespace GTA.Tools
 
                 // See NotFindableByAiAttribute's own doc comment — hidden from discovery, runs only if a human enabled it.
                 bool notFindable = method.GetCustomAttribute<NotFindableByAiAttribute>() != null;
+
+                // See StrictParametersAttribute's own doc comment — undeclared arguments are rejected.
+                bool strictParams = method.GetCustomAttribute<StrictParametersAttribute>() != null;
 
                 List<ParameterAttribute> parms = method
                     .GetCustomAttributes<ParameterAttribute>()
@@ -222,6 +254,8 @@ namespace GTA.Tools
                     else                _fileMutatingTools.Remove(info.Name);
                     if (recordToLog)    _recordToLogTools.Add(info.Name);
                     else                _recordToLogTools.Remove(info.Name);
+                    if (strictParams)   _strictParamTools.Add(info.Name);
+                    else                _strictParamTools.Remove(info.Name);
                     if (notFindable)
                     {
                         _notFindableTools.Add(info.Name);
@@ -308,7 +342,33 @@ namespace GTA.Tools
             try
             {
                 CoerceInput(name, input);
+
+                // [StrictParameters] tools: an argument the tool does not declare is an ERROR, not something to ignore.
+                // (Real case: the model sent start/length to read_file. They were dropped silently, the whole 7 MB file
+                // came back, and the next model call failed with "prompt is too long".)
+                string? unknownParamError = CheckUnknownParameters(name, input);
+                if (unknownParamError != null)
+                {
+                    if (record)
+                        SessionFileLogger.Log("TOOL_CALL", $"REJECTED {name}: {unknownParamError}");
+                    return (true, unknownParamError);
+                }
+
                 object result = fn(input);
+
+                // CENTRAL TOKEN WALL: no single tool result may be bigger than MaxToolResultTokens. This is the last line
+                // of defence for EVERY tool (read_file, search_in_dir, git, http ...). Tools that already shrink their
+                // own output (run_shell, inline_python, xlsx readers) stay below it and are not touched.
+                if (result is string resultText)
+                {
+                    string? tooBig = BuildOversizedResultError(name, resultText);
+                    if (tooBig != null)
+                    {
+                        SessionFileLogger.Log("TOOL_CALL",
+                            $"WALL {name}: result of {resultText.Length:N0} chars was replaced by an error (token limit {MaxToolResultTokens:N0}).");
+                        return (true, tooBig);
+                    }
+                }
 
                 if (record)
                     SessionFileLogger.Log("TOOL_CALL",
@@ -321,6 +381,49 @@ namespace GTA.Tools
                 SessionFileLogger.LogException($"Tool '{name}' threw after {sw.ElapsedMilliseconds}ms", ex);
                 return (true, $"Tool error ({name}): {ex.Message}");
             }
+        }
+
+        // ── Central guards (see TryExecute) ───────────────────────────────────────
+
+        /// <summary>
+        /// Largest tool result (estimated tokens) that may enter the conversation. Same number as the run_shell limit.
+        /// A bigger result is replaced by an error that tells the model how to ask for less.
+        /// </summary>
+        public const int MaxToolResultTokens = 200_000;
+
+        /// <summary>Returns the replacement error text when <paramref name="text"/> is over the token wall, otherwise null.</summary>
+        private static string? BuildOversizedResultError(string toolName, string text)
+        {
+            // Tokens can never be more than characters, so a shorter text is always fine. Skips the counting for 99.9% of calls.
+            if (text.Length <= MaxToolResultTokens) return null;
+
+            int tokens = GTA.Tools.Impl.Common.ToolsCommonPipe.EstimateTokenCount(text);
+            if (tokens <= MaxToolResultTokens) return null;
+
+            return $"Error: the result of '{toolName}' is TOO LARGE ({text.Length:N0} characters, about {tokens:N0} tokens; " +
+                   $"the limit for one tool result is {MaxToolResultTokens:N0} tokens). NOTHING was returned, so your " +
+                   "context is still safe. Ask for less: use read_line with start/length for a section of a file, " +
+                   "search_line / search_in_dir to find only the lines you need, a narrower filter or path, " +
+                   "or a smaller range or limit if the tool has one.";
+        }
+
+        /// <summary>
+        /// For a [StrictParameters] tool: an error text when the input holds a property that is not a declared parameter,
+        /// otherwise null. Tools without the attribute are never checked (some read optional fields that are not declared).
+        /// </summary>
+        private static string? CheckUnknownParameters(string toolName, JsonObject input)
+        {
+            if (!_strictParamTools.Contains(toolName)) return null;
+            if (!_paramTypes.TryGetValue(toolName, out var parms)) return null;
+
+            var declared = new HashSet<string>(parms.Select(p => p.Name), StringComparer.Ordinal);
+            List<string> unknown = input.Select(kv => kv.Key).Where(k => !declared.Contains(k)).ToList();
+            if (unknown.Count == 0) return null;
+
+            string accepted = declared.Count == 0 ? "(none)" : string.Join(", ", declared);
+            return $"Error: unknown parameter(s) for '{toolName}': {string.Join(", ", unknown.Select(u => $"'{u}'"))}. " +
+                   $"The tool was NOT run. Accepted parameter(s): {accepted}. " +
+                   "Check the tool description - for example, start/length belong to read_line, not read_file.";
         }
 
         // ── Smart input coercion ──────────────────────────────────────────────────

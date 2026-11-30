@@ -20,6 +20,7 @@ public partial class LlmChatWindow
     {
         var source = _current;
         if (source == null) return;
+        if (_globalPauseRequested) return;   // nothing new while everything is paused / pausing
 
         if (string.IsNullOrWhiteSpace(_inputBox.Text)) return;
 
@@ -40,18 +41,10 @@ public partial class LlmChatWindow
         var session = _current;
         if (session == null) return;
 
-        if (session.IsPaused || ResolvePauseOwner(session).IsPaused)
-        {
-            AddStatusLine(session, "⏸  This chat is paused. Click ▶ Resume first (use the 💉 Inject window to queue a message for the next round).");
-            return;
-        }
-
-        if (_globalPauseRequested)
-        {
-            AddStatusLine(session, "⏸  Everything is paused (global ⏸ Pause). Click ▶ Resume at the top right first.");
-            return;
-        }
-
+        // While paused / pausing nothing can be sent. The input box and the buttons are disabled (see
+        // RefreshChromeForActiveSession); this is the safety net for external callers. No text is written into the chat.
+        if (_globalPauseRequested && !IsSessionRunning(session)) return;
+        if (IsSessionRunning(session) && (session.IsPaused || ResolvePauseOwner(session).IsPaused)) return;
         if (session.Runtime.IsProcessing || session.Runtime.TaskCurrentUnitIndex >= 0) return;
 
         var text = _inputBox.Text?.Trim();
@@ -211,6 +204,7 @@ public partial class LlmChatWindow
         BeginSessionTurn(session);
 
         runtime.LastTurnHadError = false;
+        runtime.LastTurnErrorText = null;
 
         var sessionHistory = session.ConversationHistory;
 
@@ -246,13 +240,19 @@ public partial class LlmChatWindow
 #else
             string systemPrompt = agent.SystemPrompt;
 #endif
+            // Task-step effort override: LOCKED to Claude models. On GPT / Gemini it is ignored on purpose,
+            // so a step's effort value can never leak into another model (their effort scales are different).
+            string effectiveEffort = (llmClient is ClaudeClient && !string.IsNullOrEmpty(runtime.TaskStepEffort))
+                ? TaskUnit.NormalizeEffort(runtime.TaskStepEffort)
+                : agent.Effort;
+
             var settings = new RunSettings(
                 Prompt:       userText,
                 Search:       AppConfig.DEFAULT_SEARCH,
                 SystemPrompt: systemPrompt,
                 MaxTokens:    agent.MaxTokens,
                 Thinking:     agent.Thinking,
-                Effort:       agent.Effort,
+                Effort:       effectiveEffort,
                 Debug:        AppConfig.DEFAULT_DEBUG,
                 Files:        attachedFiles ?? new List<string>(),
                 AgentName:    agent.Name,
@@ -268,13 +268,10 @@ public partial class LlmChatWindow
                 foreach (string extra in extraPreloadTools)
                     runtime.PreloadedToolNames.Add(extra);
 
-            // Order matters: the user's picks first, then what the AI loaded itself in earlier turns.
-            // Both stay for the whole chat. Only a new chat (or removing the pick in the picker) clears them.
-            var wantedToolNames = new List<string>(runtime.PreloadedToolNames);
-            foreach (string aiName in runtime.AiLoadedToolNames)
-                wantedToolNames.Add(aiName);
-
-            if (wantedToolNames.Count > 0)
+            // The user's picks go here. The tools the AI loaded itself in earlier turns are added LATER (after
+            // context_shrink / web / video tools), to keep the same order as at the end of the previous turn.
+            // Only a new chat (or removing the pick in the picker) clears them.
+            if (runtime.PreloadedToolNames.Count > 0)
             {
                 var alreadyPresent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (JsonNode? t in tools)
@@ -283,7 +280,7 @@ public partial class LlmChatWindow
                     if (n != null) alreadyPresent.Add(n);
                 }
 
-                foreach (string name in wantedToolNames)
+                foreach (string name in runtime.PreloadedToolNames)
                 {
                     if (alreadyPresent.Contains(name)) continue; // duplicate guard
 
@@ -295,10 +292,60 @@ public partial class LlmChatWindow
                 }
             }
 
+            // context_shrink (see GTA.Builder.ContextShrink) is ALWAYS in the array from the start of the turn: if it were added
+            // later (when the context is already huge), the tools part of the prompt cache would change and the whole cache
+            // would have to be written again. Same place and order every turn, so the cache stays valid between turns.
+            bool hasShrinkTool = false;
+            foreach (JsonNode? t in tools)
+                if (string.Equals(t?["name"]?.GetValue<string>(), ContextShrink.ToolName, StringComparison.OrdinalIgnoreCase))
+                    hasShrinkTool = true;
+            if (FeatureFlags.ContextShrinkEnabled && !hasShrinkTool &&
+                ToolRegistry.TryGetSchemaEntry(ContextShrink.ToolName) is JsonObject shrinkTool)
+                tools.Add(shrinkTool);
+
             bool isClaudeBackend = llmClient is ClaudeClient;
             if (settings.Search && isClaudeBackend)
                 foreach (JsonNode? t in AppConfig.WEB_TOOLS) tools.Add(t!.DeepClone());
 
+            // read_video works for the Gemini model only (it is not in any agent's tool tags and AI can not load it).
+            if (llmClient is GeminiTranslator)
+            {
+                bool hasVideoTool = false;
+                foreach (JsonNode? t in tools)
+                    if (string.Equals(t?["name"]?.GetValue<string>(), "read_video", StringComparison.OrdinalIgnoreCase))
+                        hasVideoTool = true;
+
+                if (!hasVideoTool && ToolRegistry.TryGetSchemaEntry("read_video") is JsonObject videoTool)
+                    tools.Add(videoTool);
+            }
+
+            // Tools the AI loaded itself (load_tools) in earlier turns. They MUST come after every fixed addition above
+            // (context_shrink, web tools, read_video). load_tools appends to the END of the array while a turn runs, so at
+            // the end of the previous turn the order was: [base, context_shrink, ..., loaded tools]. If the loaded tools
+            // were put BEFORE context_shrink here, the tools block would differ from the previous request, and because
+            // tools are the FIRST part of the prompt prefix, the WHOLE prompt cache (tools + system + history) would miss
+            // at the first round of every new message (Read = 0, Write = whole history).
+            // Order matters: the user's picks (already added above) first, then what the AI loaded, in the order it loaded.
+            if (runtime.AiLoadedToolNames.Count > 0)
+            {
+                var alreadyPresent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JsonNode? t in tools)
+                {
+                    string? n = t?["name"]?.GetValue<string>();
+                    if (n != null) alreadyPresent.Add(n);
+                }
+
+                foreach (string name in runtime.AiLoadedToolNames)
+                {
+                    if (alreadyPresent.Contains(name)) continue; // duplicate guard
+
+                    JsonObject? entry = ToolRegistry.TryGetSchemaEntry(name);
+                    if (entry == null) continue; // unknown/stale tool name — ignore silently
+
+                    tools.Add(entry);
+                    alreadyPresent.Add(name);
+                }
+            }
             // Remember what is in the array NOW. Anything added after this point came from load_tools.
             turnTools      = tools;
             baseToolNames  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -317,7 +364,7 @@ public partial class LlmChatWindow
 
             AppendLog($"[Backend] {llmClient.ProviderName} ({llmClient.ModelName})  |  " +
                       $"[Agent] '{agent.Name}'  |  " +
-                      $"tools={tools.Count}  thinking={agent.Thinking}/{agent.Effort}  |  " +
+                      $"tools={tools.Count}  thinking={agent.Thinking}/{effectiveEffort}  |  " +
                       $"session='{session.Title}'");
 
             AskQuestionsContext.CurrentSession = session;

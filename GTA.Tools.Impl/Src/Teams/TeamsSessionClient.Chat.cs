@@ -261,6 +261,9 @@ public sealed partial class TeamsSessionClient
         };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent(payload) };
+        // The payload has a fixed clientmessageid: if the proxy resets the connection after the server got the request,
+        // the repeat carries the SAME id, so the chat service de-duplicates it (assumed, see Common\CorporateNet.cs).
+        Common.CorporateNet.Repeatable(req);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _chatsvcAccessToken);
         req.Headers.Add("Accept", "application/json");
         req.Headers.Add("x-ms-client-type", "web");

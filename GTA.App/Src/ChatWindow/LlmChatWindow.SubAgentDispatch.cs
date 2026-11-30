@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -14,14 +14,16 @@ public partial class LlmChatWindow
     /// <summary>
     /// Creates the session a dispatched Sub Agent runs in. It is a CHILD of parentSession: ParentSessionId is
     /// saved with it, and the sidebar shows it nested under the dispatching session (also after a restart).
+    /// With <paramref name="worker"/> = true the new session is a WORKER: parentSession is then itself a Sub Agent's chat
+    /// (the dispatch tree is Task → Sub Agent → Worker), and the row is nested one level deeper.
     /// </summary>
-    internal ChatSession CreateSubAgentTwinSession(ChatSession parentSession, string task, string modelName)
+    internal ChatSession CreateSubAgentTwinSession(ChatSession parentSession, string task, string modelName, bool gemini = false, bool worker = false)
     {
         int siblingNumber = _sessions.Count(s => s.ParentSessionId == parentSession.Id) + 1;
 
         var twin = new ChatSession
         {
-            Title           = BuildSubAgentTwinTitle(task, siblingNumber),
+            Title           = BuildSubAgentTwinTitle(task, siblingNumber, gemini, worker),
             IsFullyLoaded   = true,
             ParentSessionId = parentSession.Id,
         };
@@ -44,10 +46,13 @@ public partial class LlmChatWindow
         var panel = twin.Runtime.MessagesPanel!;
         panel.Children.Clear(); // replace the placeholder with the real task bubble below
 
+        string heading = gemini ? $"✨  Summoned Gemini ({modelName})"
+                       : worker ? "🧰  Dispatched as Worker (by a Sub Agent)"
+                       :          "🤖  Dispatched as Sub Agent";
         var taskMsg = new ChatMessage
         {
             Role    = "user",
-            Content = "🤖  Dispatched as Sub Agent\n\nTASK:\n" + task,
+            Content = heading + "\n\nTASK:\n" + task,
         };
         twin.Messages.Add(taskMsg);
         panel.Children.Add(BuildMessageBubble(twin, taskMsg));
@@ -56,7 +61,7 @@ public partial class LlmChatWindow
 
         // Write-ahead, same as a normal prompt: on disk before the sub agent does anything.
         twin.TurnInProgress = true;
-        ConversationPersistence.AppendJournal(twin.Id, "SUB AGENT TASK", task);
+        ConversationPersistence.AppendJournal(twin.Id, gemini ? "GEMINI TASK" : worker ? "WORKER TASK" : "SUB AGENT TASK", task);
         ConversationPersistence.SaveSession(twin);
 
         return twin;
@@ -98,18 +103,25 @@ public partial class LlmChatWindow
         FinishSessionTurn(twin);
     }
 
-    /// <summary>"🤖 Sub Agent #3: …" — the parent is NOT in the title any more: the sidebar nests the row under it.</summary>
-    private static string BuildSubAgentTwinTitle(string task, int siblingNumber)
+    /// <summary>"🤖 Sub Agent #3: …" / "🧰 Worker #1: …" / "✨ Gemini #2: …" — the parent is NOT in the title: the sidebar nests the row under it.</summary>
+    private static string BuildSubAgentTwinTitle(string task, int siblingNumber, bool gemini = false, bool worker = false)
     {
         string shortTask = TruncateOneLine(task, 48);
-        return $"{ConversationPersistence.SubAgentTitlePrefix} #{siblingNumber}: {shortTask}";
+        string prefix    = gemini ? GeminiTitlePrefix : worker ? WorkerTitlePrefix : ConversationPersistence.SubAgentTitlePrefix;
+        return $"{prefix} #{siblingNumber}: {shortTask}";
     }
 
-    public void AddSubAgentDispatchWidget(ChatSession session, string twinSessionId, string task, bool success, string message)
+    /// <summary>Every Worker session title (a helper dispatched by a Sub Agent) starts with this.</summary>
+    internal const string WorkerTitlePrefix = "🧰 Worker";
+
+    /// <summary>Every Gemini session title (summon_gemini) starts with this.</summary>
+    internal const string GeminiTitlePrefix = "✨ Gemini";
+
+    public void AddSubAgentDispatchWidget(ChatSession session, string twinSessionId, string task, bool success, string message, string provider = "")
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => AddSubAgentDispatchWidget(session, twinSessionId, task, success, message));
+            Dispatcher.UIThread.Post(() => AddSubAgentDispatchWidget(session, twinSessionId, task, success, message, provider));
             return;
         }
 
@@ -123,6 +135,7 @@ public partial class LlmChatWindow
             Task          = task,
             Success       = success,
             Message       = message,
+            Provider      = provider,
             SequenceIndex = runtime.CurrentTurnSequence++,
         };
         runtime.CurrentTurnMessage?.SubAgentDispatches.Add(display);
@@ -140,7 +153,12 @@ public partial class LlmChatWindow
         bool  ok         = info.Success;
         string statusWord = ok ? "success" : "failure";
         var   statusCol  = ok ? Color.FromRgb(100, 200, 140) : Color.FromRgb(235, 105, 105);
-        var   violet     = Color.FromRgb(170, 140, 235);
+        bool  isGemini   = info.Provider == "gemini";
+        bool  isWorker   = info.Provider == AvaloniaAgentLogger.WorkerProvider;
+        string who       = isGemini ? "Gemini session" : isWorker ? "Worker" : "Sub Agent";
+        var   violet     = isGemini ? Color.FromRgb(105, 190, 235)                     // accent (Gemini = blue)
+                         : isWorker ? Color.FromRgb(120, 205, 190)                     //        (Worker = teal)
+                         :            Color.FromRgb(170, 140, 235);                    //        (Sub Agent = violet)
         var   mono       = new FontFamily("Consolas, Courier New, monospace");
 
         var statusChip = new Border
@@ -163,7 +181,7 @@ public partial class LlmChatWindow
 
         var title = new TextBlock
         {
-            Text              = "Sub Agent report",
+            Text              = isGemini ? "✨ Gemini report" : isWorker ? "🧰 Worker report" : "Sub Agent report",
             FontSize          = 11,
             FontWeight        = FontWeight.SemiBold,
             Foreground        = new SolidColorBrush(violet),
@@ -216,7 +234,7 @@ public partial class LlmChatWindow
             Child      = leftGrid,
         };
         ToolTip.SetTip(toggleArea,
-            "The final report a dispatched Sub Agent sent back. Click to show / hide the task and report.");
+            $"The final report a {(isGemini ? "summoned Gemini session" : isWorker ? "Worker (dispatched by a Sub Agent)" : "dispatched Sub Agent")} sent back. Click to show / hide the task and report.");
 
         var openBtn = new Button
         {
@@ -231,7 +249,7 @@ public partial class LlmChatWindow
         };
         UiTheme.StyleLinkButton(openBtn, ColScheduledAccent);
         ToolTip.SetTip(openBtn,
-            "Open the Sub Agent's own session (it is also listed under this chat in the sidebar) to see exactly what it did — " +
+            $"Open the {who}'s own session (it is also listed under this chat in the sidebar) to see exactly what it did — " +
             "purely a UI convenience, no effect on this conversation.");
         openBtn.Click += (_, _) => LlmChatWindow.Instance?.JumpToSubAgentTwinSession(info.TwinSessionId);
 
@@ -335,7 +353,7 @@ public partial class LlmChatWindow
 
         var card = new Border
         {
-            Background          = new SolidColorBrush(Color.FromRgb(30, 27, 50)),
+            Background          = new SolidColorBrush(isGemini ? Color.FromRgb(22, 36, 48) : isWorker ? Color.FromRgb(22, 40, 40) : Color.FromRgb(30, 27, 50)),
             BorderBrush         = new SolidColorBrush(Color.FromArgb(70, violet.R, violet.G, violet.B)),
             BorderThickness     = new Thickness(1),
             CornerRadius        = new CornerRadius(8),

@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -252,12 +252,14 @@ public partial class LlmChatWindow
             // → RUNNING again after the resume. Repaint it only when that state changes (RUNNING has a pulse animation).
             if (session.ParentSessionId != null)
             {
-                bool alive = session.Runtime.IsProcessing || session.TurnInProgress;
+                // Only a Sub Agent that really runs (or is saved in the pause file) takes part. An INTERRUPTED one is ignored.
+                bool alive = IsSubAgentInPause(session);
                 int shown = 0;
                 if (alive)
                 {
                     var owner = ResolvePauseOwner(session);
-                    if (owner.IsPaused) shown = IsPauseSettled(owner) ? 2 : 1;
+                    // A parallel Sub Agent that already holds shows PAUSED at once: it does not wait for its siblings.
+                    if (owner.IsPaused) shown = (IsPauseSettled(owner) || IsSubAgentHeld(session)) ? 2 : 1;
                 }
 
                 if (!_subAgentBadgeState.TryGetValue(session.Id, out int old) || old != shown)
@@ -272,9 +274,10 @@ public partial class LlmChatWindow
 
         // The chat on screen may be a step / Sub Agent of the Task that was just paused or resumed: repaint the input row.
         bool pausedNow = _current != null && ResolvePauseOwner(_current).IsPaused;
-        if (pausedNow != _lastChromePaused)
+        if (pausedNow != _lastChromePaused || _globalPauseRequested != _lastChromeGlobalPause)
         {
-            _lastChromePaused = pausedNow;
+            _lastChromePaused      = pausedNow;
+            _lastChromeGlobalPause = _globalPauseRequested;   // the input box / ➤ / ⑂ are disabled while it is on
             RefreshChromeForActiveSession();
         }
 
@@ -282,6 +285,7 @@ public partial class LlmChatWindow
     }
 
     private bool _lastChromePaused;
+    private bool _lastChromeGlobalPause;
 
     /// <summary>Last badge state painted for each Sub Agent chat: 0 normal, 1 pausing, 2 paused (see TickPauseVisuals).</summary>
     private readonly System.Collections.Generic.Dictionary<string, int> _subAgentBadgeState = new();

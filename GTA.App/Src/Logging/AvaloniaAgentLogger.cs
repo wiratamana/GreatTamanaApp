@@ -22,16 +22,52 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
     }
 
     public void LogInfo   (string message) => Post(message);
-    public void LogWarning(string message) => Post($"⚠  {message}");
-    public void LogError  (string message) => Post($"✗  {message}");
+
+    // Warnings and errors also go to journal.txt. Before, an API error (for example "prompt is too long") was only shown
+    // in the UI and the session log, so the journal of a failed turn looked clean and nobody could find the reason.
+    public void LogWarning(string message)
+    {
+        ConversationPersistence.AppendJournal(_session.Id, "WARNING", message);
+        Post($"⚠  {message}");
+    }
+
+    public void LogError(string message)
+    {
+        ConversationPersistence.AppendJournal(_session.Id, "ERROR", message);
+        Post($"✗  {message}");
+    }
+
+    /// <summary>
+    /// The model call failed for good and the turn ends without an answer (the loop just returns, no exception).
+    /// Writes it to the journal and marks the turn as failed. LastTurnHadError was always false for this case before,
+    /// so a Task step with such a failure was shown as "done" and the next steps ran on an unfinished result.
+    /// </summary>
+    public void LogTurnFailed(string reason)
+    {
+        ConversationPersistence.AppendJournal(_session.Id, "TURN FAILED", reason);
+        _session.Runtime.LastTurnHadError = true;
+    }
 
     /// <summary>A cache keep-alive ping finished: always write it to the session log, and show it in the chat (see AddCacheKeepAliveNote).</summary>
     public void LogCacheKeepAlive(int pingNumber, bool ok, TokenUsage usage, string? error)
     {
-        SessionFileLogger.Log("KEEPALIVE", ok
-            ? $"ping #{pingNumber} ok | read={usage.CacheReadInputTokens:N0} write={usage.CacheCreationInputTokens:N0} uncached-in={usage.InputTokens:N0} out={usage.OutputTokens:N0}"
-            : $"ping #{pingNumber} FAILED | {error}");
+        string line = ok
+            ? $"ping #{pingNumber} ok | read={usage.CacheReadInputTokens:N0} write={usage.CacheCreationInputTokens:N0} uncached-in={usage.InputTokens:N0} out={usage.OutputTokens:N0}" +
+              (string.IsNullOrEmpty(error) ? "" : $" | {error}")
+            : $"ping #{pingNumber} FAILED | {error}";
+        SessionFileLogger.Log("KEEPALIVE", line);
+        // Also in journal.txt: before, a cache that expired during a long tool left no trace there.
+        ConversationPersistence.AppendJournal(_session.Id, "KEEPALIVE", line);
         _window.AddCacheKeepAliveNote(_session, pingNumber, ok, usage, error);
+    }
+
+    /// <summary>Keep-alive switched between the 5-minute and the 1-hour mode (Claude waits for Gemini): status line + journal + session log.</summary>
+    public void LogCacheMode(bool oneHour, string detail)
+    {
+        string text = (oneHour ? "⏳ 1h cache: " : "⏱ 5 min cache: ") + detail;
+        SessionFileLogger.Log("KEEPALIVE", text);
+        ConversationPersistence.AppendJournal(_session.Id, "CACHE MODE", text);
+        Post(text);
     }
 
     /// <summary>Creates a foldable "Round N" section in the chat window.</summary>
@@ -88,6 +124,14 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
         }
     }
 
+
+    /// <summary>A parallel Sub Agent / Gemini call waits for a free slot (queued) or got one: the tool card shows it.</summary>
+    public void LogToolQueued(string toolId, bool queued, int maxParallel)
+    {
+        ConversationPersistence.AppendJournal(_session.Id, queued ? "TOOL QUEUED" : "TOOL DEQUEUED",
+            $"id={toolId} (max {maxParallel} parallel)");
+        _window.SetToolQueued(_session, toolId, queued, maxParallel);   // posts to the UI thread itself
+    }
 
     public void LogToolProgress(string toolName, string message)
     {
@@ -182,6 +226,12 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
         _window.AddTokenUsageBanner(_session, usage, isFinal);
     }
 
+    /// <summary>A batch of Sub Agents (with their Workers) finished: its tokens are part of this chat's session total.</summary>
+    public void LogDispatchedUsage(TokenUsage usage) => _window.AddDispatchedUsage(_session, usage);
+
+    /// <summary>The history was just replaced (context shrink): save the whole chat now and wait until the file is written.</summary>
+    public void CheckpointHistory(string reason) => _window.CheckpointSessionBlocking(_session, reason);
+
     public bool LastCallExceededContextLength { get; set; }
 
     /// <summary>This session's pause gate. A dispatched sub agent checks it before every round.</summary>
@@ -191,9 +241,18 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
     /// The twin session (and its own task text) of every sub agent that is running right now, keyed by the logger
     /// BeginSubAgentDispatch returned for it. A dictionary (not one field), because sub agents run in PARALLEL.
     /// </summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<IAgentLogger, (ChatSession Twin, string Task)> _subAgentDispatches = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IAgentLogger, (ChatSession Twin, string Task, string Provider)> _subAgentDispatches = new();
     /// <summary>The id of the session this logger writes to (a Sub Agent's logger: its twin). The pause file remembers it.</summary>
     public string? SessionId => _session.Id;
+
+    /// <summary>Value of <c>DisplaySubAgentDispatch.Provider</c> for a Worker (a helper dispatched by a Sub Agent, level 2).</summary>
+    internal const string WorkerProvider = "worker";
+
+    /// <summary>
+    /// True when this logger writes into the chat of a dispatched Sub Agent (a twin session), not into a normal chat or a Task step.
+    /// An agent dispatched from such a chat is a WORKER (the dispatch tree has 2 levels: Sub Agent → Worker).
+    /// </summary>
+    private bool IsSubAgentSession => _session.ParentSessionId != null;
 
     /// <summary>
     /// A Sub Agent that was paused (maybe before an app restart) continues: re-attach to its EXISTING twin session
@@ -233,7 +292,7 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
             return BeginSubAgentDispatch(task, modelName, mainRenderer);   // twin is gone: start a fresh twin
 
         var subLogger = new AvaloniaAgentLogger(_window, twin);
-        _subAgentDispatches[subLogger] = (twin, task);
+        _subAgentDispatches[subLogger] = (twin, task, IsSubAgentSession ? WorkerProvider : "");
         return (subLogger, new AvaloniaStreamRenderer(_window, twin));
     }
 
@@ -251,7 +310,8 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
                 _session.Runtime.BeginSubAgentRun(); // info only — does NOT touch any pause/hold
                 _window.RefreshInjectButtonLabel();
 
-                twin = _window.CreateSubAgentTwinSession(_session, task, modelName);
+                // This logger writes into a Sub Agent's own chat → the new agent is a WORKER (level 2), nested under it.
+                twin = _window.CreateSubAgentTwinSession(_session, task, modelName, worker: IsSubAgentSession);
             }
             finally
             {
@@ -270,15 +330,54 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
             throw new InvalidOperationException("The Sub Agent's twin session could not be created.");
 
         var subLogger = new AvaloniaAgentLogger(_window, twin);
-        _subAgentDispatches[subLogger] = (twin, task);
+        _subAgentDispatches[subLogger] = (twin, task, IsSubAgentSession ? WorkerProvider : "");
         return (subLogger, new AvaloniaStreamRenderer(_window, twin));
+    }
+    /// <summary>
+    /// summon_gemini: opens the twin chat session of a Gemini session (nested under this chat, like a Sub Agent) and returns
+    /// the logger + the Gemini renderer that write into it. Closed with <see cref="EndSubAgentDispatch"/>, which shows the
+    /// "✨ Gemini report" card in this chat.
+    /// </summary>
+    public (IAgentLogger logger, IGeminiStreamRenderer renderer) BeginGeminiSummon(string task, string modelName)
+    {
+        ChatSession? twin = null;
+        using var doneSignal = new System.Threading.ManualResetEventSlim(false);
+
+        void DoWork()
+        {
+            try
+            {
+                _session.Runtime.BeginSubAgentRun();   // info only — does NOT touch any pause/hold
+                _window.RefreshInjectButtonLabel();
+
+                twin = _window.CreateSubAgentTwinSession(_session, task, modelName, gemini: true);
+            }
+            finally
+            {
+                doneSignal.Set();   // never leave the caller waiting forever, also when the UI code throws
+            }
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+            DoWork();
+        else
+            Dispatcher.UIThread.Post(DoWork);
+
+        doneSignal.Wait();
+
+        if (twin == null)
+            throw new InvalidOperationException("The Gemini session's twin chat could not be created.");
+
+        var subLogger = new AvaloniaAgentLogger(_window, twin);
+        _subAgentDispatches[subLogger] = (twin, task, "gemini");
+        return (subLogger, new GeminiStreamRenderer(_window, twin));
     }
 
     public void EndSubAgentDispatch(IAgentLogger subLogger, bool success, string message)
     {
         if (!_subAgentDispatches.TryRemove(subLogger, out var dispatch)) return;
 
-        var (twin, task) = dispatch;
+        var (twin, task, provider) = dispatch;
 
         using var doneSignal = new System.Threading.ManualResetEventSlim(false);
 
@@ -287,7 +386,7 @@ public sealed class AvaloniaAgentLogger : IAgentLogger
             try
             {
                 _window.FinishSubAgentTwinSession(twin, success, message);
-                _window.AddSubAgentDispatchWidget(_session, twin.Id, task, success, message);
+                _window.AddSubAgentDispatchWidget(_session, twin.Id, task, success, message, provider);
 
                 _session.Runtime.EndSubAgentRun();   // BUG FIX: used to call Resume() and wipe the inject popup's pause
                 _window.RefreshInjectButtonLabel();
