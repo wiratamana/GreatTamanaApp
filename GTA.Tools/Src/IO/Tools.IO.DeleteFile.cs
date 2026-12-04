@@ -25,7 +25,7 @@ namespace GTA.Tools
             {
                 long size = new FileInfo(path).Length;
                 File.Delete(path);
-                return $"Deleted '{path}' ({ToolsIOHelpers.FormatBytes(size)}).";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied — cannot delete '{path}'."; }
             catch (IOException ex)              { return $"Error: IO error while deleting '{path}': {ex.Message}"; }

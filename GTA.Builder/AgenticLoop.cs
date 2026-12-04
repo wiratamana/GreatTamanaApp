@@ -156,7 +156,7 @@ namespace GTA.Builder
                         ContextShrink.AppendTextToLastUserMessage(messages, ContextShrink.BuildSuggestion(lastPromptTokens));
                     logger.LogInfo($"✂ The context is about {lastPromptTokens:N0} tokens. The agent was advised to call context_shrink.");
                 }
-                // CLEAR OLD TOOL RESULTS (Settings switch, ON by default, see OldToolResultClearer): when the context is big, the text
+                // CLEAR OLD TOOL RESULTS (Settings switch, OFF by default, see OldToolResultClearer): when the context is big, the text
                 // of the old tool results (not the newest ones) becomes a short placeholder. This edits the MIDDLE of the history, so
                 // the prompt cache is written once again by the call below. That is why it only runs for a big context and only when
                 // a big batch can be cleared. The size is the last call's prompt; at the first round of a turn (no call yet) it is an estimate.
@@ -165,7 +165,7 @@ namespace GTA.Builder
                     try
                     {
                         int contextSize = lastPromptTokens > 0 ? lastPromptTokens : OldToolResultClearer.EstimateTokens(messages);
-                        if (contextSize >= AppConfig.TOOL_RESULT_CLEAR_TRIGGER_TOKENS &&
+                        if (contextSize >= FeatureFlags.ClearOldToolResultsThresholdTokens &&
                             OldToolResultClearer.TryClear(
                                 messages,
                                 AppConfig.TOOL_RESULT_CLEAR_KEEP_LAST,
@@ -196,17 +196,33 @@ namespace GTA.Builder
                 GTA.Tools.Impl.Common.ImageHistoryGuard.ShrinkOversizedImages(messages, logger);
 
                 callStartTs = Stopwatch.GetTimestamp();   // this call (re)starts the 5-minute cache timer
-                JsonObject? resp = await client.CallAsync(
-                    messages,
-                    tools,
-                    effectiveSystemPrompt,
-                    effectiveMaxTokens,
-                    settings.Thinking,
-                    settings.Effort,
-                    settings.Debug,
-                    logger,
-                    renderer,
-                    ct);
+
+                // LONG THINKING: a call can run longer than the 5-minute cache lifetime (real case: 5 min 34 s of thinking). Then
+                // the cache this call wrote at its start is already dead when the next round begins, and the whole history is
+                // written again. While the call runs, a background loop sends a tiny ping (only after
+                // CACHE_KEEPALIVE_INTERVAL_SECONDS without a touch, so a normal call never causes one).
+                var callKeepAlive = CallCacheKeepAlive.Start(
+                    client, messages, tools, effectiveSystemPrompt, settings.Thinking, settings.Effort, logger);
+                JsonObject? resp;
+                try
+                {
+                    resp = await client.CallAsync(
+                        messages,
+                        tools,
+                        effectiveSystemPrompt,
+                        effectiveMaxTokens,
+                        settings.Thinking,
+                        settings.Effort,
+                        settings.Debug,
+                        logger,
+                        renderer,
+                        ct);
+                }
+                finally
+                {
+                    // Waits until the ping loop is gone, so it never reads the history while it is changed below.
+                    sessionUsage += await callKeepAlive.StopAsync();
+                }
 
                 // STOP during the model call (thinking / streaming): do not treat it as "call failed" (null) and do not
                 // use a half or finished answer. Nothing of this round is in the history yet, so it stays valid.
@@ -314,7 +330,7 @@ namespace GTA.Builder
                 {
                     lastPromptTokens = PerformContextShrink(
                         messages, blocks, shrinkId, shrinkInput, shrinkHandover, lastPromptTokens, round, logger);
-                    shrinkSuggestAt        = AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;   // armed again for the next time
+                    shrinkSuggestAt        = FeatureFlags.ContextShrinkThresholdTokens;   // armed again for the next time
                     suggestShrinkNextRound = false;
                     continue;
                 }
@@ -1067,6 +1083,27 @@ namespace GTA.Builder
             int  lastPromptTokens         = 0;
             bool resumingToolPhase = pendingNested != null;
 
+
+            // A Worker on the cheaper model (see AppConfig.WORKER_MODEL) thinks with a LOWER effort than the chat (AppConfig.WORKER_EFFORT).
+            // With the chat's high effort it spent all 128,000 output tokens on thinking about one detail (8+ minutes), then ended
+            // without any text or tool call.
+            // A Task step can choose the effort of its Sub Agents and Workers (settings.SubAgentEffort / WorkerEffort, Claude only).
+            // Thinking / effort are part of the prompt-cache key, so the keep-alive pings below use these same values.
+            bool   isWorkerDepth = depth >= MaxSubAgentDepth;
+            bool   onWorkerModel = isWorkerDepth &&
+                                   string.Equals(client.ModelName, AppConfig.WORKER_MODEL, StringComparison.OrdinalIgnoreCase);
+            string subThinking   = settings.Thinking;
+            string subEffort     = isWorkerDepth
+                ? (client is ClaudeClient && !string.IsNullOrEmpty(settings.WorkerEffort)
+                    ? settings.WorkerEffort
+                    : (onWorkerModel ? AppConfig.WORKER_EFFORT : settings.Effort))
+                : (client is ClaudeClient && !string.IsNullOrEmpty(settings.SubAgentEffort)
+                    ? settings.SubAgentEffort
+                    : settings.Effort);
+            int    subTruncationRetries = 0;       // replies cut by max_tokens with no usable text, asked again so far
+            int    subLastOutputTokens = 0;        // output tokens of the last model call (for the failure text)
+            bool   subNoThinkingNextCall = false;  // one-shot: the next model call runs with thinking OFF (retry after a cut reply)
+            string subCallThinking = subThinking;  // thinking mode of the LAST model call (the keep-alive pings must match it)
             string subSystemPrompt = parentSystemPrompt;
 
             JsonArray? previousActiveTools = ToolRegistry.ActiveTools;
@@ -1146,17 +1183,34 @@ namespace GTA.Builder
                     // Shrink every image that is too big for the API (it refuses the WHOLE request for one bad image).
                     GTA.Tools.Impl.Common.ImageHistoryGuard.ShrinkOversizedImages(subMessages, subLogger);
                     subCallStartTs = Stopwatch.GetTimestamp();   // the cache is refreshed by this call
-                    JsonObject? resp = await client.CallAsync(
-                        subMessages,
-                        subTools,
-                        subSystemPrompt,
-                        settings.MaxTokens,
-                        settings.Thinking,
-                        settings.Effort,
-                        settings.Debug,
-                        subLogger,
-                        subRenderer,
-                        ct).ConfigureAwait(false);
+                    // After a reply that was cut by max_tokens with no text, the retry runs with thinking OFF (see below).
+                    subCallThinking = subNoThinkingNextCall ? "disabled" : subThinking;
+
+                    // LONG THINKING: keep the cache alive WHILE this call runs (see the main loop). The ping must use the same
+                    // thinking / effort as the call (they are part of the cache key). Its cost goes to this agent's usage.
+                    var subCallKeepAlive = CallCacheKeepAlive.Start(
+                        client, subMessages, subTools, subSystemPrompt, subCallThinking, subEffort, subLogger);
+                    JsonObject? resp;
+                    try
+                    {
+                        resp = await client.CallAsync(
+                            subMessages,
+                            subTools,
+                            subSystemPrompt,
+                            settings.MaxTokens,
+                            subCallThinking,
+                            subEffort,
+                            settings.Debug,
+                            subLogger,
+                            subRenderer,
+                            ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        TokenUsage callPingUsage = await subCallKeepAlive.StopAsync().ConfigureAwait(false);
+                        subSessionUsage += callPingUsage;
+                        live.SelfUsage  += callPingUsage;
+                    }
 
                     // STOP during the model call: never treat it as "call failed" (null) and never use a half answer.
                     ct.ThrowIfCancellationRequested();
@@ -1190,6 +1244,7 @@ namespace GTA.Builder
                     subSessionUsage += subRoundUsage;
                     live.SelfUsage  += subRoundUsage;
                     subRoundsRun++;
+                    subLastOutputTokens = subRoundUsage.OutputTokens;
 
                     // CONTEXT SHRINK notice (see the main loop): this agent's prompt reached the limit.
                     lastPromptTokens = subRoundUsage.InputTokens + subRoundUsage.CacheReadInputTokens + subRoundUsage.CacheCreationInputTokens;
@@ -1202,6 +1257,28 @@ namespace GTA.Builder
 
                     blocks     = resp["content"]?.AsArray() ?? new JsonArray();
                     stopReason = resp["stop_reason"]?.GetValue<string>() ?? "unknown";
+                    subNoThinkingNextCall = false;   // the one-shot flag was used by the call above
+
+                    // CUT BY max_tokens WITH NO TEXT AND NO TOOL CALL: all output tokens went into thinking (real case: a Haiku Worker
+                    // thought for 128,000 tokens, 8+ minutes, and delivered nothing). Before this fix the agent just ended with
+                    // "no text output at all". Now: throw that reply away (its thinking block is cut off and unsigned, so it must not
+                    // enter the history), tell the agent to stop thinking long and act, and ask again with thinking OFF.
+                    if (stopReason == "max_tokens" && !ContainsToolUse(blocks) &&
+                        string.IsNullOrWhiteSpace(ExtractPlainText(blocks)) &&
+                        subTruncationRetries < AppConfig.SUB_AGENT_MAX_TRUNCATION_RETRIES)
+                    {
+                        subTruncationRetries++;
+                        subLogger.LogWarning(
+                            $"{role}'s reply was cut by the output limit ({subLastOutputTokens:N0} tokens, all spent on thinking) " +
+                            $"and has no text. Asking again with thinking OFF ({subTruncationRetries}/{AppConfig.SUB_AGENT_MAX_TRUNCATION_RETRIES}).");
+                        ContextShrink.AppendTextToLastUserMessage(subMessages,
+                            "\n\n[NOTICE FROM THE APP: your previous reply used the WHOLE output limit while thinking, so it was cut off and " +
+                            "NOTHING of it was delivered. Do NOT think at length. Decide quickly and act now: call a tool, or write your final " +
+                            "report in the required STATUS / MESSAGE format. If a detail is hard to settle, take the simplest reasonable " +
+                            "choice, say so in the report, and move on. Write big files in several smaller parts.]");
+                        subNoThinkingNextCall = true;
+                        continue;
+                    }
 
                     // Same ghost-tool-call handling as the main loop (see there).
                     if (stopReason == "tool_use")
@@ -1230,6 +1307,15 @@ namespace GTA.Builder
                         string finalText = ExtractPlainText(blocks);
                         (reportSuccess, reportMessage) = ParseSubAgentReport(finalText);
 
+                        // Still cut by max_tokens with no text after the retries: say the REAL reason, not "no text output at all".
+                        if (stopReason == "max_tokens" && string.IsNullOrWhiteSpace(finalText))
+                        {
+                            reportSuccess = false;
+                            reportMessage = $"{role} ran out of output tokens while thinking ({subLastOutputTokens:N0} tokens in its last reply, " +
+                                            $"{subTruncationRetries} retry(ies) with thinking off did not help) and delivered no result. " +
+                                            "The task is probably too big or too open for one reply: split it into smaller, clearly bounded tasks.";
+                        }
+
                         // LAST SAFETY NET: the final reply only says "the report is in the text above" and the real
                         // report was written in an EARLIER round (next to tool calls). Send that text too, or the
                         // dispatcher gets a pointer to text it can never see.
@@ -1249,7 +1335,7 @@ namespace GTA.Builder
                     {
                         lastPromptTokens = PerformContextShrink(
                             subMessages, blocks, shrinkId, shrinkInput, shrinkHandover, lastPromptTokens, round, subLogger);
-                        shrinkSuggestAt        = AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;
+                        shrinkSuggestAt        = FeatureFlags.ContextShrinkThresholdTokens;
                         suggestShrinkNextRound = false;
                         continue;
                     }
@@ -1266,7 +1352,7 @@ namespace GTA.Builder
                     // A long tool must not let the 5-minute prompt cache of this agent expire.
                     using CacheKeepAlive subKeepAlive = CacheKeepAlive.Start(
                         client, subMessages, subTools, subSystemPrompt,
-                        settings.Thinking, settings.Effort, subLogger, subCallStartTs);
+                        subCallThinking, subEffort, subLogger, subCallStartTs);
 
                     // Workers of this response (Sub Agent only): reports of its dispatch calls (filled by the first dispatch call),
                     // and the dispatch calls whose write-ahead log was already written early.

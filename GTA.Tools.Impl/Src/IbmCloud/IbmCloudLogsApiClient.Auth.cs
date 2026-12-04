@@ -26,7 +26,7 @@ namespace GTA.Tools.Impl.IbmCloud
                 if (_autoLoginClients.TryGetValue(env.Key, out var existing))
                     return existing;
 
-                AccountCredential ibmCloudCred = CredentialManager.Load(AccountKind.MailAccount);
+                AccountCredential ibmCloudCred = CredentialManager.Load(AccountKind.IbmCloud);
                 AccountCredential outlookCred  = CredentialManager.Load(AccountKind.PrimaryAccount);
 
                 var client = new IbmCloudAutoLoginClient(

@@ -16,7 +16,8 @@ namespace GTA.Tools
                          "Overwrites the file if it already exists. Writes plain UTF-8 WITHOUT a " +
                          "byte-order-mark (BOM) by default, matching standard behavior for source-code/" +
                          "text files (C++, GLSL, JSON, etc. universally expect no BOM) — pass 'add_bom' " +
-                         "= true to explicitly opt into a leading BOM instead.")]
+                         "= true to explicitly opt into a leading BOM instead. " +
+                         "On success the result is only the string \"success\".")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the file to write (e.g. C:\\project\\notes.txt).",
@@ -71,7 +72,7 @@ namespace GTA.Tools
 
                 ToolRegistry.ReportProgress($"✅ Wrote {FileIoUtils.FormatBytes(totalBytes)} in {sw.ElapsedMilliseconds}ms.");
 
-                return $"File written successfully: {path}";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied — cannot write to '{path}'."; }
             catch (IOException ex)              { return $"Error: IO error while writing '{path}': {ex.Message}"; }

@@ -148,12 +148,6 @@ public partial class LlmChatWindow
             return;
         }
 
-        if (session.ScheduledAt.HasValue)
-        {
-            ApplyBadge(refs.Badge, refs.BadgeText, "⏳ WAITING", BadgeWaiting);
-            return;
-        }
-
         if (session.IsTask && !session.TaskHasRun)
         {
             ApplyBadge(refs.Badge, refs.BadgeText,

@@ -15,8 +15,8 @@ namespace GTA.Tools
                          "A context margin of 5 lines is automatically shown before and after the requested range. " +
                          "Padding uses 3 digits for files under 1 000 lines, 4 digits for 1 000 or more. " +
                          "Line numbers are 0-based (the first line of the file is index 0). " +
-                         "Do NOT use this right after edit_line/insert_line/remove_line just to verify the edit — " +
-                         "their result already contains the final lines; if every requested line was already returned " +
+                         "Edit tools (edit_line/insert_line/remove_line/...) only answer \"success\", so use this tool " +
+                         "to check the result of an edit when you need to. If every requested line was already returned " +
                          "earlier in the same round and the file is unchanged, this tool answers with a short " +
                          "'[Not repeated]' pointer instead of the text.")]
         [Parameter(index: 0, name: "path",

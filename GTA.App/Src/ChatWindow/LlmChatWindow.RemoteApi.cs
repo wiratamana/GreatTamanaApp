@@ -113,7 +113,7 @@ public partial class LlmChatWindow
     /// <summary>idle | running | paused | scheduled | interrupted | error (the last turn failed; see "error" for the text).</summary>
     private string ApiStatus(ChatSession s)
     {
-        if (s.ScheduledAt.HasValue || s.TaskScheduledAt.HasValue) return "scheduled";
+        if (s.TaskScheduledAt.HasValue) return "scheduled";
         if (s.IsPaused || s.Runtime.IsPauseRequested || s.Runtime.RestoredPause != null) return "paused";
         if (IsSessionRunning(s) || IsTaskSessionStillRunning(s)) return "running";
         if (ApiLastTurnError(s) != null) return "error";
@@ -212,6 +212,8 @@ public partial class LlmChatWindow
                     ["waitSeconds"] = u.Kind == TaskUnitKind.Wait ? u.WaitSeconds : null,
                     ["waitUntil"]   = u.WaitUntil?.ToString("O"),
                     ["effort"]      = u.Kind == TaskUnitKind.Prompt ? u.Effort : null,
+                    ["subAgentEffort"] = u.Kind == TaskUnitKind.Prompt ? u.SubAgentEffort : null,
+                    ["workerEffort"]   = u.Kind == TaskUnitKind.Prompt ? u.WorkerEffort : null,
                     ["chatId"]      = u.ChildSessionId,
                 });
             }
@@ -397,8 +399,6 @@ public partial class LlmChatWindow
             throw ApiError(400, "text is required");
         if (s.IsTask)
             throw ApiError(400, "this chat is a Task container. Send to one of its step chats, or create a new task");
-        if (s.ScheduledAt.HasValue)
-            throw ApiError(409, "this chat is a scheduled prompt that has not fired yet");
         if (IsControlledChild(s))
             throw ApiError(409, "this chat is a step of a running Task and is owned by it");
         if (IsSessionRunning(s) || IsTaskSessionStillRunning(s))

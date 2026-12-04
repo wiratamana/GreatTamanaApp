@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -55,8 +55,8 @@ namespace GTA.Tools
                 "'url' may be just a path like \"/profiler\" (host defaults to http://127.0.0.1:8080). " +
                 "Method defaults to GET, or POST when 'body' is given. Returns the HTTP status line " +
                 "(status, method, URL, content type, size, milliseconds) followed by the response text. " +
-                "BIG RESPONSES: text longer than 'max_chars' (default 20000) is cut to a head+tail preview " +
-                "and the FULL text is saved to a temp file whose path is returned. To avoid dumping a big " +
+                "BIG RESPONSES: text longer than 'max_chars' (default 20000) is NOT returned: only a short " +
+                "'too large' warning comes back. To avoid dumping a big " +
                 "JSON, use 'json_select' (e.g. \"fields.game.occlusion\" or \"render_features[0].name\") to " +
                 "return just one part, or 'save_to_file' to store the whole body on disk (then parse it " +
                 "with inline_python). Redirects are NOT followed. Images are NOT displayed — use " +
@@ -110,7 +110,7 @@ namespace GTA.Tools
         [Parameter(index: 8, name: "max_chars",
             type: "integer",
             description: "Optional. Max characters of response text to return (500–200000, default " +
-                         "20000). Longer text is cut to head+tail and the full text is saved to a temp file.",
+                         "20000). Longer text is NOT returned: only a short 'too large' warning comes back.",
             required: false)]
         public static object HttpRequest(JsonObject input)
         {
@@ -408,32 +408,11 @@ namespace GTA.Tools
         {
             if (text.Length <= maxChars) return text;
 
-            int head = maxChars * 2 / 3;
-            int tail = maxChars - head;
-            string note;
-            if (alreadySaved)
-            {
-                note = "(preview only — the full body was saved to the file named above)";
-            }
-            else
-            {
-                try
-                {
-                    string tmp = Path.Combine(Path.GetTempPath(), $"http_request_full_{Guid.NewGuid():N}.txt");
-                    File.WriteAllText(tmp, text, new UTF8Encoding(false));
-                    note = $"(preview only — the FULL text was saved to: {tmp})";
-                }
-                catch (Exception ex)
-                {
-                    note = $"(preview only — the full text could not be saved: {ex.Message})";
-                }
-            }
-
-            int omitted = text.Length - head - tail;
-            return $"⚠ Response text is {text.Length:N0} characters; showing the start and the end. {note}\n\n" +
-                   text.Substring(0, head) +
-                   $"\n\n… [{omitted:N0} characters omitted] …\n\n" +
-                   text.Substring(text.Length - tail);
+            // Too big: return NOTHING of the text (no head/tail cut), only a short warning.
+            return $"⚠ Response text is TOO LARGE ({text.Length:N0} characters, limit {maxChars:N0}). NO text is returned. " +
+                   (alreadySaved
+                       ? "The full body was saved to the file named above. "
+                       : "Use 'json_select' to return just one part, 'save_to_file' to store the body on disk, or raise 'max_chars'. ");
         }
 
         private static bool IsLoopbackHost(string host)

@@ -77,9 +77,7 @@ namespace GTA.Tools
             try
             {
                 Directory.Delete(path, recursive);
-                return recursive
-                    ? $"Deleted directory and all contents: '{path}'."
-                    : $"Deleted empty directory: '{path}'.";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied — cannot delete '{path}'."; }
             catch (IOException ex)              { return $"Error: IO error while deleting '{path}': {ex.Message}"; }

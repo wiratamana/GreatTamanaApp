@@ -34,8 +34,8 @@ namespace GTA.Tools
                 "standard library is guaranteed (numpy etc. may be missing). The same PowerShell hard wall " +
                 "as run_shell applies to the code text (no -EncodedCommand, -WindowStyle Hidden, " +
                 "-ExecutionPolicy Bypass, Invoke-RestMethod/Invoke-WebRequest/WebClient). A non-zero exit " +
-                "code is reported as '[exit code N]'. Output larger than ~200000 tokens is cut to head+tail " +
-                "and the full text is saved to a temp file.")]
+                "code is reported as '[exit code N]'. Output larger than ~200000 tokens is NOT returned: " +
+                "only a short 'output too large' warning comes back, so print less.")]
         [Parameter(index: 0, name: "code",
             type: "string",
             description: "The Python source code to run (can be multi-line).",

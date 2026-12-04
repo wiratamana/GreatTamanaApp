@@ -14,12 +14,8 @@ namespace GTA.Tools
                          "Similar to List.RemoveRange(index, count). " +
                          "If the range extends beyond the last line it is silently clamped. " +
                          "All lines below the removed range shift up. " +
-                         "The result shows a few context lines around the removal point (default 2, see " +
-                         "'context_lines'), all numbered with their 0-based index in [NNN] format, and tells " +
-                         "you how far the lines below moved. " +
-                         "THE RESULT IS THE FINAL SAVED CONTENT around the removal — do NOT call read_line/read_file " +
-                         "afterwards just to verify (a duplicate read of the same lines in the same round is " +
-                         "skipped automatically). " +
+                         "On success the result is only the string \"success\". Use read_line if you need to " +
+                         "see the file afterwards. " +
                          "Line numbers are 0-based (the first line of the file is index 0).")]
         [Parameter(index: 0, name: "path",
             type: "string",
@@ -32,11 +28,6 @@ namespace GTA.Tools
         [Parameter(index: 2, name: "length",
             type: "integer",
             description: "Number of lines to remove. Must be >= 1. Defaults to 1 (removes a single line).",
-            required: false)]
-        [Parameter(index: 3, name: "context_lines",
-            type: "integer",
-            description: "How many unchanged lines to show before and after the removal point in the result. " +
-                         "Default 2, range 0-20.",
             required: false)]
         public static object RemoveLine(JsonObject input)
         {
@@ -64,28 +55,13 @@ namespace GTA.Tools
             }
 
             int actualLength = Math.Min(length, lines.Count - index);
-            string label = actualLength == 1
-                ? $"[{index}]: \"{lines[index]}\""
-                : $"[{index}–{index + actualLength - 1}]";
 
-            int oldLineCount = lines.Count;
             lines.RemoveRange(index, actualLength);
 
             err = ToolsIOHelpers.WriteLines(path, lines, hadTrailingNewline);
             if (err != null) return err;
 
-            string summary = actualLength == 1
-                ? $"Removed line {label}. File now has {lines.Count} line(s)."
-                : $"Removed {actualLength} line(s) {label}. File now has {lines.Count} line(s).";
-
-            // Shared builder (Tools.IO.cs): context around the removal point + shift
-            // note + "saved" note, and records what was shown in the FileViewLedger.
-            return BuildMutationResult(
-                "remove_line", path, summary, null, lines,
-                regionStart:  index,
-                regionEnd:    index,
-                contextLines: ResolveContextLines(input),
-                oldLineCount: oldLineCount);
+            return SuccessResult;
         }
     }
 }

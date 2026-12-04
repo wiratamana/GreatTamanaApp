@@ -51,7 +51,7 @@ namespace GTA.Tools
                 File.Copy(src, dest, overwrite);
 
                 long size = new FileInfo(dest).Length;
-                return $"Copied '{src}' → '{dest}' ({ToolsIOHelpers.FormatBytes(size)}).";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while copying '{src}' to '{dest}'."; }
             catch (IOException ex)              { return $"Error: IO error while copying: {ex.Message}"; }

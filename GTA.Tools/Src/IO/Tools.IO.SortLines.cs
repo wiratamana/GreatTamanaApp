@@ -50,7 +50,7 @@ namespace GTA.Tools
 
             string order = descending ? "descending (Z–A)" : "ascending (A–Z)";
             string cs    = matchCase  ? "case-sensitive"   : "case-insensitive";
-            return $"Sorted {lines.Count} line(s) {order}, {cs}, in '{path}'.";
+            return SuccessResult;
         }
     }
 }

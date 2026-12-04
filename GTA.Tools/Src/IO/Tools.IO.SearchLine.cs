@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -33,7 +33,9 @@ namespace GTA.Tools
             required: false)]
         [Parameter(index: 4, name: "use_regex",
             type: "boolean",
-            description: "If true, 'content' is treated as a regular expression pattern. Defaults to false.",
+            description: "If true, 'content' is treated as a regular expression pattern (escape ( ) [ ] . * + ? | with a backslash " +
+                         "to match them literally). Defaults to false = literal text, '|' does NOT mean 'or'. " +
+                         "A regex with unbalanced brackets is repaired automatically and the result starts with a NOTE.",
             required: false)]
         public static object SearchLine(JsonObject input)
         {
@@ -48,20 +50,9 @@ namespace GTA.Tools
             bool matchWholeWord = ToolsIOHelpers.GetOptionalBool(input, "match_whole_word", false);
             bool useRegex       = ToolsIOHelpers.GetOptionalBool(input, "use_regex", false);
 
-            string pattern = useRegex ? query : Regex.Escape(query);
-            if (matchWholeWord) pattern = $@"\b{pattern}\b";
-
-            RegexOptions options = matchCase ? RegexOptions.None : RegexOptions.IgnoreCase;
-
-            Regex regex;
-            try
-            {
-                regex = new Regex(pattern, options, TimeSpan.FromSeconds(5));
-            }
-            catch (ArgumentException ex)
-            {
-                return $"Error: Invalid regex pattern — {ex.Message}";
-            }
+            // A broken regex (e.g. an unescaped '(') is repaired or searched as plain text, with a NOTE — see SearchPattern.
+            Regex regex = SearchPattern.Build(query, useRegex, matchCase, matchWholeWord, out string? patternNote);
+            string noteLine = patternNote == null ? string.Empty : patternNote + "\n";
 
             err = ToolsIOHelpers.ReadLines(path, out List<string> lines, out _);
             if (err != null) return err;
@@ -76,17 +67,21 @@ namespace GTA.Tools
                 }
                 catch (RegexMatchTimeoutException)
                 {
-                    return $"Error: Regex match timed out on line {i}. " +
+                    return noteLine + $"Error: Regex match timed out on line {i}. " +
                            $"The pattern may be too complex for this file.";
                 }
             }
 
             if (matches.Count == 0)
-                return $"No matches found for \"{query}\".";
+            {
+                string? hint = SearchPattern.NoMatchHint(query, useRegex);
+                return noteLine + $"No matches found for \"{query}\"." + (hint != null ? "\n" + hint : string.Empty);
+            }
 
             int idxPad = Math.Max(lines.Count >= 1000 ? 4 : 3, (lines.Count - 1).ToString().Length);
 
             var sb = new StringBuilder();
+            sb.Append(noteLine);
             sb.AppendLine($"Found {matches.Count} match(es) for \"{query}\":");
             foreach (var (idx, text) in matches)
             {

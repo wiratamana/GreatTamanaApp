@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
@@ -32,6 +32,9 @@ public partial class LlmChatWindow : Window
     internal static readonly SolidColorBrush ColDivider     = new(Color.FromRgb(55,  55,  72));
     internal static readonly SolidColorBrush ColText        = new(Color.FromRgb(225, 225, 235));
     internal static readonly SolidColorBrush ColMuted       = new(Color.FromRgb(130, 130, 155));
+
+    // Tool OUTPUT text (run_shell, CLI, …). ONE colour for both the live (running) and the finished view, bright enough to read.
+    internal static readonly SolidColorBrush ColToolOutput  = new(Color.FromRgb(222, 226, 238));
 
     // Sidebar-only text colours. ColMuted is too dark on BgSidebar, so the chat list uses these lighter ones.
     internal static readonly SolidColorBrush ColSideTitle   = new(Color.FromRgb(236, 237, 247));
@@ -255,17 +258,12 @@ public partial class LlmChatWindow : Window
             "Fork this chat into a new session and send there — leaves this chat untouched");
         _forkSendButton.Click += (_, _) => ForkAndSendCurrentMessage();
 
-        // Sidebar-pulse / scheduler / pause ticker
+        // Sidebar-pulse / task scheduler / pause ticker
         _roundTickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _roundTickTimer.Tick += (_, _) =>
         {
             TickSidebarProcessingPulse();
 
-            // Scheduler (see LlmChatWindow.Scheduler.cs)
-            CheckScheduledPrompts();
-            UpdateScheduledCountdownLabel();
-
-            // Task scheduling (see LlmChatWindow.Task.cs)
             CheckScheduledTasks();
             UpdateTaskScheduledCountdownLabel();
 

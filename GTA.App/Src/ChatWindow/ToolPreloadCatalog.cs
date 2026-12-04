@@ -68,7 +68,7 @@ internal static class ToolPreloadCatalog
 
         new Category(
             "teams",
-            "Microsoft Teams: list rooms + ids, read messages by date range, look up user names, read the Activity feed (teams_fetch_notifications: @mentions, replies, reactions), " +
+            "Microsoft Teams: list rooms + ids (filter by name / kind), read messages by date range, search message text over all rooms (teams_search_messages), look up user names, read the Activity feed (teams_fetch_notifications: @mentions, replies, reactions), " +
             "read colleagues' calendars (teams_fetch_calendar) and find common free meeting time (teams_find_free_time). " +
             "Also teams_post_message (send a message / attach files) and teams_edit_message (change the text of one of your own messages): " +
             "they are NOT discoverable by the AI, only enabled here, by a human.",

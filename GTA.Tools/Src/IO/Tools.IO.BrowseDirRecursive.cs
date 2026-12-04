@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -25,7 +25,8 @@ namespace GTA.Tools
             required: false)]
         [Parameter(index: 2, name: "filter",
             type: "string",
-            description: "Glob pattern to filter which files are shown, e.g. '*.cs'. " +
+            description: "Glob pattern to filter which files are shown, e.g. '*.cs', '*.{cs,md}', " +
+                         "'Tools.IO.[ACD]*.cs' (supports * ? [abc] [a-z] [!abc] {a,b} ** and ';' for several patterns). " +
                          "Directories are always shown regardless of this filter. " +
                          "Defaults to '*' (show all files).",
             required: false)]
@@ -46,6 +47,9 @@ namespace GTA.Tools
 
             string filter = input["filter"]?.GetValue<string>() ?? "*";
 
+            GlobFilter? glob = GlobFilter.TryParse(filter, out string? globErr);
+            if (glob == null) return "Error: " + globErr;
+
             var sb = new StringBuilder();
             sb.AppendLine(root);
 
@@ -53,7 +57,7 @@ namespace GTA.Tools
 
             try
             {
-                BuildTree(root, "", 1, maxDepth, filter, sb, ref totalDirs, ref totalFiles);
+                BuildTree(root, root, "", 1, maxDepth, glob, sb, ref totalDirs, ref totalFiles);
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while traversing '{root}'."; }
             catch (IOException ex)              { return $"Error: IO error while traversing '{root}': {ex.Message}"; }
@@ -70,11 +74,12 @@ namespace GTA.Tools
         private const int ABSOLUTE_MAX_DEPTH = 64;
 
         private static void BuildTree(
+            string        root,
             string        currentPath,
             string        indent,
             int           depth,
             int           maxDepth,
-            string        filter,
+            GlobFilter    glob,
             StringBuilder sb,
             ref int       dirCount,
             ref int       fileCount)
@@ -93,7 +98,14 @@ namespace GTA.Tools
             }
 
             string[] files;
-            try   { files = Directory.GetFiles(currentPath, filter); }
+            try
+            {
+                var matched = new System.Collections.Generic.List<string>();
+                foreach (string f in Directory.GetFiles(currentPath))
+                    if (glob.IsMatch(Path.GetRelativePath(root, f)))
+                        matched.Add(f);
+                files = matched.ToArray();
+            }
             catch (UnauthorizedAccessException) { files = Array.Empty<string>(); }
             catch (IOException)                 { files = Array.Empty<string>(); }
 
@@ -120,7 +132,7 @@ namespace GTA.Tools
                 }
                 else if (maxDepth == 0 || depth < maxDepth)
                 {
-                    BuildTree(subdir, childIndent, depth + 1, maxDepth, filter, sb,
+                    BuildTree(root, subdir, childIndent, depth + 1, maxDepth, glob, sb,
                               ref dirCount, ref fileCount);
                 }
                 else

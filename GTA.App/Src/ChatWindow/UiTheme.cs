@@ -1,6 +1,8 @@
-﻿using System;
+using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace GTA.App;
 
@@ -70,7 +72,11 @@ internal static class UiTheme
 
     // ── ComboBox ──────────────────────────────────────────────────────────────
 
-    /// <summary>Re-skins a ComboBox (box and drop-down popup) so it never falls back to the light theme.</summary>
+    /// <summary>
+    /// Re-skins a ComboBox (box and drop-down popup) so it never falls back to the light theme.
+    /// Modern look: rounded box, subtle border that turns accent-coloured on hover/open,
+    /// a rounded floating drop-down with padding, and rounded "pill" items with an accent-tinted selection.
+    /// </summary>
     public static void StyleComboBox(
         ComboBox combo,
         IBrush   background,
@@ -83,31 +89,78 @@ internal static class UiTheme
         var pressedBg = pressedBackground ?? Darken(background, 0.18);
         var border    = borderBrush ?? LlmChatWindow.ColDivider;
 
-        combo.Background  = background;
-        combo.Foreground  = foreground;
-        combo.BorderBrush = border;
+        var accentColor   = ToColor(LlmChatWindow.ColAccent);
+        var accent        = LlmChatWindow.ColAccent;
+        var hoverBorder   = Lighten(border, 0.35);
+        var dropDownBg    = Darken(background, 0.12);                           // popup sits a bit darker than the box
+        var itemHoverBg   = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)); // soft white veil
+        var itemSelectedBg      = new SolidColorBrush(Color.FromArgb(0x40, accentColor.R, accentColor.G, accentColor.B));
+        var itemSelectedHoverBg = new SolidColorBrush(Color.FromArgb(0x55, accentColor.R, accentColor.G, accentColor.B));
+
+        // ── The closed box ────────────────────────────────────────────────
+        combo.Background      = background;
+        combo.Foreground      = foreground;
+        combo.BorderBrush     = border;
+        combo.BorderThickness = new Thickness(1);
+        combo.CornerRadius    = new CornerRadius(8);
+        combo.Padding         = new Thickness(12, 6, 10, 6);
+        combo.MinHeight       = 32;
 
         var res = combo.Resources;
         res["ComboBoxBackground"]            = background;
         res["ComboBoxBackgroundPointerOver"] = hoverBg;
-        res["ComboBoxBackgroundPressed"]     = pressedBg;
+        res["ComboBoxBackgroundPressed"]     = background;   // keep calm while the popup is open
+        res["ComboBoxBackgroundFocused"]     = background;
+        res["ComboBoxBackgroundUnfocused"]   = background;
         res["ComboBoxBackgroundDisabled"]    = LlmChatWindow.ColDisabled;
 
         res["ComboBoxForeground"]            = foreground;
         res["ComboBoxForegroundFocused"]     = foreground;
         res["ComboBoxForegroundDisabled"]    = LlmChatWindow.ColMuted;
 
-        res["ComboBoxBorderBrush"]            = border;
-        res["ComboBoxBorderBrushPointerOver"] = border;
-        res["ComboBoxBorderBrushPressed"]     = border;
-        res["ComboBoxBorderBrushDisabled"]    = border;
+        res["ComboBoxBorderBrush"]               = border;
+        res["ComboBoxBorderBrushPointerOver"]    = hoverBorder;
+        res["ComboBoxBorderBrushPressed"]        = accent;   // popup open
+        res["ComboBoxBorderBrushFocused"]        = accent;
+        res["ComboBoxBorderBrushFocusedPointerOver"] = accent;
+        res["ComboBoxBorderBrushDisabled"]       = border;
 
-        res["ComboBoxDropDownBackground"]            = background;
-        res["ComboBoxDropDownBackgroundPointerOver"] = hoverBg;
-        res["ComboBoxItemBackgroundSelected"]              = pressedBg;
-        res["ComboBoxItemBackgroundSelectedPointerOver"]   = hoverBg;
-        res["ComboBoxItemForegroundSelected"]              = foreground;
-        res["ComboBoxPlaceholderForeground"]               = LlmChatWindow.ColMuted;
+        res["ComboBoxDropDownGlyphForeground"]   = Lighten(LlmChatWindow.ColMuted, 0.5);   // the little chevron (bright enough to see)
+
+        // ── The drop-down popup ───────────────────────────────────────────
+        res["ComboBoxDropDownBackground"]            = dropDownBg;
+        res["ComboBoxDropDownBackgroundPointerOver"] = dropDownBg;
+        res["ComboBoxDropDownBorderBrush"]           = border;
+        res["ComboBoxDropdownBorderThickness"]       = new Thickness(1);
+        res["ComboBoxDropdownBorderPadding"]         = new Thickness(4);   // air between popup edge and items
+        res["OverlayCornerRadius"]                   = new CornerRadius(10);
+
+        // ── The items ─────────────────────────────────────────────────────
+        res["ComboBoxItemBackground"]                     = Brushes.Transparent;
+        res["ComboBoxItemBackgroundPointerOver"]          = itemHoverBg;
+        res["ComboBoxItemBackgroundPressed"]              = itemHoverBg;
+        res["ComboBoxItemBackgroundSelected"]             = itemSelectedBg;
+        res["ComboBoxItemBackgroundSelectedPointerOver"]  = itemSelectedHoverBg;
+        res["ComboBoxItemBackgroundSelectedPressed"]      = itemSelectedHoverBg;
+        res["ComboBoxItemForeground"]                     = foreground;
+        res["ComboBoxItemForegroundPointerOver"]          = foreground;
+        res["ComboBoxItemForegroundPressed"]              = foreground;
+        res["ComboBoxItemForegroundSelected"]             = Brushes.White;
+        res["ComboBoxItemForegroundSelectedPointerOver"]  = Brushes.White;
+        res["ComboBoxItemForegroundSelectedPressed"]      = Brushes.White;
+        res["ComboBoxPlaceholderForeground"]              = LlmChatWindow.ColMuted;
+
+        // Rounded "pill" items with a small gap between them. A local Style beats the Fluent control theme.
+        combo.Styles.Add(new Style(x => x.OfType<ComboBoxItem>())
+        {
+            Setters =
+            {
+                new Setter(ComboBoxItem.CornerRadiusProperty, new CornerRadius(6)),
+                new Setter(ComboBoxItem.PaddingProperty,      new Thickness(10, 7, 10, 7)),
+                new Setter(ComboBoxItem.MarginProperty,       new Thickness(0, 1, 0, 1)),
+                new Setter(ComboBoxItem.MinHeightProperty,    30.0),
+            },
+        });
     }
 
     // ── TextBox ───────────────────────────────────────────────────────────────

@@ -80,7 +80,7 @@ public sealed class TeamsService
         {
             SelfInfo info = await Task.Run(() =>
             {
-                AccountCredential cred = CredentialManager.Load(AccountKind.PrimaryAccount);
+                AccountCredential cred = CredentialManager.Load(AccountKind.Teams);
                 TeamsUser? u = TeamsApi.FetchUser(cred.Id);
                 if (u == null) throw new InvalidOperationException($"Could not find the signed-in user \"{cred.Id}\" in the directory.");
                 return new SelfInfo { Id = u.Id, DisplayName = u.DisplayName, Mail = u.Mail, UserPrincipalName = u.UserPrincipalName };

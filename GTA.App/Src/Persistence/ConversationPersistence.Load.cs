@@ -163,17 +163,6 @@ public static partial class ConversationPersistence
                 obj["lastModifiedAt"]?.GetValue<string>(), out DateTimeOffset lm)
                 ? lm : createdAt;
 
-            DateTimeOffset? scheduledAt = DateTimeOffset.TryParse(
-                obj["scheduledAt"]?.GetValue<string>(), out DateTimeOffset sch)
-                ? sch : (DateTimeOffset?)null;
-
-            var scheduledAttachments = new List<string>();
-            var schedAttArr = obj["scheduledAttachments"]?.AsArray();
-            if (schedAttArr != null)
-                foreach (JsonNode? a in schedAttArr)
-                    if (a?.GetValue<string>() is string p)
-                        scheduledAttachments.Add(p);
-
             bool isTask     = obj["isTask"]?.GetValue<bool>()     ?? false;
             bool taskHasRun = obj["taskHasRun"]?.GetValue<bool>() ?? false;
             var  taskUnits  = DeserializeTaskUnits(obj["taskUnits"]?.AsArray());
@@ -200,9 +189,6 @@ public static partial class ConversationPersistence
                 Preview              = obj["preview"]?.GetValue<string>()   ?? string.Empty,
                 MessageCount         = obj["messageCount"]?.GetValue<int>() ?? 0,
                 IsFullyLoaded        = false,   // data NOT loaded yet
-                ScheduledAt          = scheduledAt,
-                ScheduledPrompt      = obj["scheduledPrompt"]?.GetValue<string>(),
-                ScheduledAttachments = scheduledAttachments,
                 IsTask               = isTask,
                 TaskUnits            = taskUnits,
                 TaskHasRun           = taskHasRun,
@@ -570,6 +556,9 @@ public static partial class ConversationPersistence
                     Attachments           = attachments,
                     PreloadedToolNames    = preloadedTools,
                     Effort                = TaskUnit.NormalizeEffort(obj["effort"]?.GetValue<string>()),
+                    // Old saved tasks have no such keys → they get the new defaults (high / medium).
+                    SubAgentEffort        = TaskUnit.NormalizeEffort(obj["subAgentEffort"]?.GetValue<string>(), TaskUnit.DefaultSubAgentEffort),
+                    WorkerEffort          = TaskUnit.NormalizeEffort(obj["workerEffort"]?.GetValue<string>(), TaskUnit.DefaultWorkerEffort),
                     ChildSessionId        = childSessionId,
                     SubTaskNumber         = obj["subTaskNumber"]?.GetValue<int>() ?? 0,
                     ChainTaskSessionId    = chainTaskSessionId,

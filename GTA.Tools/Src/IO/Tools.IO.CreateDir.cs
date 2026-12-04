@@ -31,9 +31,7 @@ namespace GTA.Tools
             {
                 bool existed = Directory.Exists(path);
                 Directory.CreateDirectory(path);
-                return existed
-                    ? $"Directory already exists: '{path}'."
-                    : $"Directory created: '{path}'.";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied — cannot create '{path}'."; }
             catch (IOException ex)              { return $"Error: IO error while creating '{path}': {ex.Message}"; }

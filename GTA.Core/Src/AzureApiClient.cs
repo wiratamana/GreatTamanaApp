@@ -425,6 +425,13 @@ namespace GTA.Core
         /// A pin breakpoint is put on the last user message. The first ping therefore writes that one message
         /// (the real next call would have written it anyway). Every later ping is a pure cache READ.
         /// max_tokens is tiny, so the output cost is nearly zero. The answer is thrown away.
+        ///
+        /// <paramref name="duringCall"/> = true: the ping is sent WHILE a real model call is still running (long thinking:
+        /// real case, 5 min 34 s of thinking = the cache written at the START of that call was 6 min old when the next
+        /// round began, so the whole history was written again). Then <paramref name="messages"/> is the EXACT history of
+        /// that running call: it ENDS with a user message and nothing is dropped. The ping has the same cache key as the
+        /// running call (same system, tools, thinking, effort, same rolling breakpoint), so it re-reads the entry that call wrote.
+        ///
         /// Returns the usage of the ping, or null when nothing was sent or it failed. Never throws for API errors.
         /// </summary>
         public static async Task<TokenUsage?> KeepCacheWarmAsync(
@@ -436,20 +443,36 @@ namespace GTA.Core
             IAgentLogger      logger,
             CancellationToken ct = default,
             bool              forceOneHour = false,
-            string?           model = null)   // null = AppConfig.MODEL; must be the model of the calls whose cache this ping keeps warm
+            string?           model = null,   // null = AppConfig.MODEL; must be the model of the calls whose cache this ping keeps warm
+            bool              duringCall = false)
         {
             if (_keepAliveRejected) return null;
             LastKeepAliveError = null;   // so an old error is never shown for a ping that was not even sent
             LastKeepAliveFailureTransient = false;   // same: a ping that is not sent must never look like "try again now"
-            if (messages.Count < 2) return null;
-            if (messages[messages.Count - 1]?["role"]?.GetValue<string>() != "assistant") return null;
+
+            // Tool-phase ping: the history ends with the unanswered assistant message (dropped below).
+            // In-call ping: the history ends with the user message of the running call (kept).
+            int keep;
+            if (duringCall)
+            {
+                if (messages.Count < 1) return null;
+                if (messages[messages.Count - 1]?["role"]?.GetValue<string>() != "user") return null;
+                keep = messages.Count;
+            }
+            else
+            {
+                if (messages.Count < 2) return null;
+                if (messages[messages.Count - 1]?["role"]?.GetValue<string>() != "assistant") return null;
+                keep = messages.Count - 1;
+            }
 
             // Snapshot (deep clone) without the unanswered assistant message. Never touch the live array.
             var snapshot = new JsonArray();
-            for (int i = 0; i < messages.Count - 1; i++)
+            for (int i = 0; i < keep; i++)
                 snapshot.Add(messages[i]?.DeepClone());
 
-            if (snapshot[snapshot.Count - 1] is not JsonObject lastUser ||
+            if (snapshot.Count == 0 ||
+                snapshot[snapshot.Count - 1] is not JsonObject lastUser ||
                 lastUser["role"]?.GetValue<string>() != "user")
                 return null;
 

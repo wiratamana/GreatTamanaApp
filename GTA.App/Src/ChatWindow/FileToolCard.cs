@@ -146,6 +146,7 @@ public sealed class FileToolCard
     private readonly Border      _toggleRow;
     private readonly Button      _toggleBtn;
     private readonly SelectableTextBlock _note;
+    private readonly SelectableTextBlock _paramsBlock;
 
     // header (same design as ToolCallSection)
     private readonly Border          _hdr;
@@ -510,7 +511,19 @@ public sealed class FileToolCard
         };
 
         // ── Assemble: header (always visible) + folding body, like ToolCallSection ──
+        // search_in_dir / search_line: every parameter the AI sent, shown above the result (see UpdateSearchParams).
+        _paramsBlock = new SelectableTextBlock
+        {
+            FontSize     = 11,
+            FontFamily   = Mono,
+            Foreground   = LlmChatWindow.ColMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin       = new Thickness(12, 6, 12, 6),
+            IsVisible    = false,
+        };
+
         var cardStack = new StackPanel();
+        cardStack.Children.Add(_paramsBlock);
         cardStack.Children.Add(_metaGrid);
         cardStack.Children.Add(_bodyBorder);
         cardStack.Children.Add(_note);
@@ -623,8 +636,8 @@ public sealed class FileToolCard
         else if (error)     SetState(CardState.Failed, "ERROR");
         else                SetState(CardState.Done);
 
-        // Footer: error text in red; for edits the tool's own one-line summary in grey.
-        // write_file's "File written successfully: <path>" adds nothing, so it is hidden.
+        // Footer: error text in red; otherwise the tool's first result line in grey.
+        // The plain "success" result (every IO write tool) adds nothing, so it is hidden.
         if (error)
         {
             // The tool's own text is cut at the first line
@@ -634,7 +647,8 @@ public sealed class FileToolCard
             _note.Foreground = Red;
             _note.IsVisible  = _note.Text.Length > 0;
         }
-        else if (_kind != FileCardKind.Write && first.Length > 0)
+        else if (_kind != FileCardKind.Write && first.Length > 0 &&
+                 !first.Equals("success", StringComparison.OrdinalIgnoreCase))
         {
             _note.Text       = first;
             _note.Foreground = LlmChatWindow.ColMuted;
@@ -993,6 +1007,9 @@ public sealed class FileToolCard
                 try { _existedBefore = File.Exists(_path); } catch { _existedBefore = null; }
             }
         }
+
+        if (_kind == FileCardKind.Search || _kind == FileCardKind.SearchDir)
+            UpdateSearchParams(f);
 
         int? lineIndex = IntOf(f, "line_index");
         int? length    = IntOf(f, "length");
@@ -1600,21 +1617,39 @@ public sealed class FileToolCard
         return null;
     }
 
-    /// <summary>"C:\Users\me\proj\a\b\c\File.cs" → "~/proj/…/c/File.cs" (user folder shown as ~).</summary>
-    private static string ShortenPath(string path)
-    {
-        string p = path.Replace('\\', '/');
-        try
-        {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).Replace('\\', '/');
-            if (!string.IsNullOrEmpty(home) && p.StartsWith(home, StringComparison.OrdinalIgnoreCase))
-                p = "~" + p[home.Length..];
-        }
-        catch { /* ignore — show the full path */ }
+    private static string ShortenPath(string path) => SearchParamsText.ShortenPath(path);
 
-        var segs = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segs.Length > 5)
-            return segs[0] + "/" + segs[1] + "/…/" + segs[^2] + "/" + segs[^1];
-        return string.Join("/", segs);
+    /// <summary>
+    /// search_in_dir / search_line: show EVERY parameter the AI sent (name = value, one per row, in the order sent),
+    /// and a one-line summary in the header. This is for checking how the AI used the tool.
+    /// </summary>
+    private void UpdateSearchParams(Dictionary<string, PartialJson.Field> f)
+    {
+        var inlines = _paramsBlock.Inlines;
+        if (inlines == null) return;
+        inlines.Clear();
+
+        var plain = new StringBuilder();
+        bool first = true;
+        foreach (var kv in f)
+        {
+            string key   = kv.Key;
+            string value = kv.Value.Value;
+            bool   isStr = key is "path" or "content" or "filter";   // quote text values so spaces / empty strings are visible
+            string shown = SearchParamsText.OneLine(value);
+            if (isStr) shown = "\"" + shown + "\"";
+
+            if (!first) { inlines.Add(new LineBreak()); plain.Append('\n'); }
+            first = false;
+
+            inlines.Add(new Run(key.PadRight(20)) { Foreground = LlmChatWindow.ColMuted });
+            inlines.Add(new Run(shown)            { Foreground = LlmChatWindow.ColText });
+            plain.Append(key.PadRight(20)).Append(shown);
+        }
+
+        _paramsBlock.IsVisible = !first;
+
+        _pathBlock.Text = SearchParamsText.Header(k => StrOf(f, k));
+        ToolTip.SetTip(_pathBlock, plain.Length > 0 ? plain.ToString() : _path);
     }
 }

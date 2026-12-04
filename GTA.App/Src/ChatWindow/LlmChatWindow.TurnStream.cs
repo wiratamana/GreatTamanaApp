@@ -367,17 +367,19 @@ public partial class LlmChatWindow
 
         if (tail == null)
         {
+            // The first live line replaces the "Running…" placeholder (the card header already shows the running timer).
             if (panel.Children.Count > 0 && panel.Children[0] is TextBlock placeholder &&
                 placeholder.Text == "Running…")
-                placeholder.Text = "Running… (live output)";
+                panel.Children.RemoveAt(0);
 
+            // Same font, size and colour as the FINISHED output (see MakeResultTextBlock / BuildTruncatableTextBlock).
             var tb = new SelectableTextBlock
             {
                 TextWrapping = TextWrapping.Wrap,
-                FontSize     = 11.5,
-                LineHeight   = 16,
+                FontSize     = 12,
+                LineHeight   = 18,
                 FontFamily   = new FontFamily("Consolas, Courier New, monospace"),
-                Foreground   = new SolidColorBrush(Color.FromRgb(175, 190, 210)),
+                Foreground   = ColToolOutput,
                 Margin       = new Thickness(0, 0, 8, 0),
             };
             var scroll = new ScrollViewer

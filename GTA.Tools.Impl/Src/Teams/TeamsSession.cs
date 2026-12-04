@@ -5,7 +5,7 @@ namespace GTA.Tools.Impl.Teams;
 
 /// <summary>
 /// One shared, logged-in <see cref="TeamsSessionClient"/> for the whole app (same idea as BoxSession).
-/// Account = PrimaryAccount from init.ini (cred_primaryaccount_id / cred_primaryaccount_password).
+/// Account = Teams from init.ini / Settings (cred_teams_id / cred_teams_password). Stand-alone: no fallback to Outlook. Only the OLD shared cred_teamsbox_* entry is used when the own one is empty.
 /// Token caches (next to the exe, folder Credentials is gitignored):
 ///   teams_token_cache.json : the chat token + service map (about 1 hour). A hit = no login, no bootstrap.
 ///   teams_session.json     : the AAD session with the refresh_token (up to 24 hours). A hit = no password login.
@@ -90,7 +90,7 @@ internal static class TeamsSession
             current?.Dispose();
             _client = null;
 
-            AccountCredential cred = CredentialManager.Load(AccountKind.PrimaryAccount);
+            AccountCredential cred = CredentialManager.Load(AccountKind.Teams);
             var fresh = new TeamsSessionClient(cred.Id, cred.Password, logger: _logger);
             if (level == LoginLevel.FullLogin) fresh.ClearCachedSession();
             await fresh.LoginAsync(forceFreshLogin: level == LoginLevel.FullLogin, skipTokenCache: level == LoginLevel.Renew);

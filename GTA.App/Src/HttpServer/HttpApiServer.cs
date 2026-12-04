@@ -505,7 +505,7 @@ public sealed class HttpApiServer : IDisposable
 
     /// <summary>
     /// kind = "prompt" (default) | "wait".
-    /// prompt: { prompt, files[], tools[], effort }.   wait: { waitSeconds } or { waitUntil: ISO date/time (local) }.
+    /// prompt: { prompt, files[], tools[], effort, subAgentEffort, workerEffort }.   wait: { waitSeconds } or { waitUntil: ISO date/time (local) }.
     /// </summary>
     private static List<TaskUnit> ParseUnits(JsonArray arr)
     {
@@ -527,6 +527,8 @@ public sealed class HttpApiServer : IDisposable
                 u.Attachments        = StrList(o, "files") ?? new List<string>();
                 u.PreloadedToolNames = StrList(o, "tools") ?? new List<string>();
                 u.Effort             = TaskUnit.NormalizeEffort(Str(o, "effort"));
+                u.SubAgentEffort     = TaskUnit.NormalizeEffort(Str(o, "subAgentEffort"), TaskUnit.DefaultSubAgentEffort);
+                u.WorkerEffort       = TaskUnit.NormalizeEffort(Str(o, "workerEffort"), TaskUnit.DefaultWorkerEffort);
             }
             else if (kind == "wait")
             {

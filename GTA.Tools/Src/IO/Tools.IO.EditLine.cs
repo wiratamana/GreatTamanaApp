@@ -13,13 +13,8 @@ namespace GTA.Tools
             description: "Atomically replace one or more consecutive lines at the given 0-based index with new content. " +
                          "When 'length' is omitted it defaults to 1 (single-line replace, similar to lines[index] = newText). " +
                          "The replacement may have a different number of lines than the removed range. " +
-                         "The result shows the replacement lines with a few context lines before and after them " +
-                         "(default 2, see 'context_lines'), all numbered with their 0-based index in [NNN] format, " +
-                         "and tells you how far the lines below moved. " +
-                         "THE RESULT IS THE FINAL SAVED CONTENT of that region — do NOT call read_line/read_file " +
-                         "afterwards just to verify the edit (a duplicate read of the same lines in the same round " +
-                         "is skipped automatically). Very long replacement blocks are echoed back only at their " +
-                         "first/last lines. " +
+                         "On success the result is only the string \"success\" — the edited content is NOT echoed " +
+                         "back. Use read_line if you need to see the result. " +
                          "Line numbers are 0-based (the first line of the file is index 0). " +
                          "POST-CHECK AUTO-DEDUP: after splicing, this tool checks BOTH boundaries of the newly " +
                          "inserted block for an exact, non-blank duplicate line (a common mistake when 'contents' " +
@@ -34,7 +29,7 @@ namespace GTA.Tools
                          "'length' are left untouched and will remain appended after your new content, which can " +
                          "silently produce a malformed/duplicated tail (e.g. a duplicated closing tag). Always " +
                          "re-check the line count immediately before the call (e.g. via get_file_line_count or a " +
-                         "fresh read), and inspect the context in this tool's own result to confirm " +
+                         "fresh read), and use read_line afterwards to confirm that " +
                          "no unexpected leftover lines remain. When the intent is to replace an ENTIRE file's " +
                          "contents, prefer 'write_file' instead — it overwrites the whole file directly and does " +
                          "not require knowing the line count at all, eliminating this failure mode entirely.")]
@@ -67,11 +62,6 @@ namespace GTA.Tools
                          "explicit blank line. By default (false) a trailing '\\n' in 'contents' does " +
                          "not insert an extra blank line.",
             required: false)]
-        [Parameter(index: 5, name: "context_lines",
-            type: "integer",
-            description: "How many unchanged lines to show before and after the edited region in the result. " +
-                         "Default 2, range 0-20.",
-            required: false)]
         public static object EditLine(JsonObject input)
         {
             string? err = ToolsIOHelpers.ResolveExistingFile(input, "path", out string path);
@@ -82,7 +72,6 @@ namespace GTA.Tools
 
             if (lines.Count == 0)
                 return "Error: File is empty — nothing to edit.";
-            int oldLineCount = lines.Count; // for the "lines below moved by N" note
 
             err = ResolveLineIndex(input, lines.Count, out int index);
             if (err != null) return err;
@@ -147,28 +136,20 @@ namespace GTA.Tools
             err = ToolsIOHelpers.WriteLines(path, lines, hadTrailingNewline);
             if (err != null) return err;
 
-            string summary = $"Replaced {actualRemove} line(s) at index {index} with {newLines.Length} new line(s). " +
-                             $"File now has {lines.Count} line(s).";
-
             string? notes = null;
             if (dedupedAfter)
                 notes = "NOTE: auto-dedup removed 1 leftover line immediately AFTER the inserted " +
                         "content that exactly duplicated the last inserted line — this usually means " +
                         "'contents' accidentally overlapped with pre-existing text just past the " +
-                        "edited range. Please verify the result below is what you intended.";
+                        "edited range. Please verify with read_line.";
             if (dedupedBefore)
                 notes = (notes == null ? "" : notes + Environment.NewLine) +
                         "NOTE: auto-dedup removed 1 leftover line immediately BEFORE the inserted " +
                         "content that exactly duplicated the first inserted line — this usually means " +
                         "'contents' accidentally overlapped with pre-existing text just before the " +
-                        "edited range. Please verify the result below is what you intended.";
+                        "edited range. Please verify with read_line.";
 
-            return BuildMutationResult(
-                "edit_line", path, summary, notes, lines,
-                regionStart:  index,
-                regionEnd:    index + Math.Max(newLines.Length - 1, 0),
-                contextLines: ResolveContextLines(input),
-                oldLineCount: oldLineCount);
+            return SuccessWithNote(notes);
         }
     }
 }

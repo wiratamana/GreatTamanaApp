@@ -34,9 +34,6 @@ public sealed class TaskBuilderWindow : Window
     private Button?      _globalAttachBtn;
     private Button?      _globalToolsBtn;
 
-    private readonly DatePicker _datePicker;
-    private readonly TimePicker _timePicker;
-
     public TaskBuilderWindow(LlmChatWindow owner, ChatSession? existingSession = null)
     {
         _owner           = owner;
@@ -94,8 +91,9 @@ public sealed class TaskBuilderWindow : Window
         {
             Content = "➕  Wait", FontSize = 12, Padding = new Thickness(12, 6, 12, 6),
         };
-        UiTheme.StyleButton(addWaitBtn, LlmChatWindow.ColScheduledBadgeBg, Brushes.White);
-        ToolTip.SetTip(addWaitBtn, "Add a delay step — pauses for a fixed duration before continuing");
+        UiTheme.StyleButton(addWaitBtn, LlmChatWindow.ColScheduledBadgeBg, LlmChatWindow.ColScheduledBadgeFg);
+        ToolTip.SetTip(addWaitBtn,
+            "Add a wait step — pauses the task until the date & time you pick (local machine time), then continues");
         addWaitBtn.Click += async (_, _) => await AddUnitAsync(TaskUnitKind.Wait);
 
         var addChainBtn = new Button
@@ -172,72 +170,6 @@ public sealed class TaskBuilderWindow : Window
             },
         };
         DockPanel.SetDock(_globalAttachmentStripBorder, Dock.Top);
-        var scheduleLabel = new TextBlock
-        {
-            Text       = "⏰  Schedule (optional) — pick a date & time, then use \"⏰ Run Scheduled\" below",
-            FontSize   = 11,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = LlmChatWindow.ColMuted,
-            Margin     = new Thickness(20, 2, 20, 4),
-        };
-        DockPanel.SetDock(scheduleLabel, Dock.Top);
-
-        var scheduleDefault = (existingSession?.TaskScheduledAt ?? DateTimeOffset.Now.AddMinutes(5));
-
-        _datePicker = new DatePicker
-        {
-            SelectedDate = scheduleDefault.Date,
-            FontSize     = 13,
-        };
-        _timePicker = new TimePicker
-        {
-            SelectedTime = scheduleDefault.TimeOfDay,
-            FontSize     = 13,
-        };
-
-        var schedulePickerRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing     = 10,
-            Margin      = new Thickness(20, 0, 20, 6),
-        };
-        schedulePickerRow.Children.Add(_datePicker);
-        schedulePickerRow.Children.Add(_timePicker);
-        DockPanel.SetDock(schedulePickerRow, Dock.Top);
-
-        var scheduleQuickRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing     = 6,
-            Margin      = new Thickness(20, 0, 20, 10),
-        };
-        foreach (var (label, delta) in new (string, TimeSpan)[]
-                 {
-                     ("+5m",  TimeSpan.FromMinutes(5)),
-                     ("+15m", TimeSpan.FromMinutes(15)),
-                     ("+1h",  TimeSpan.FromHours(1)),
-                     ("+1d",  TimeSpan.FromDays(1)),
-                 })
-        {
-            var chip = new Button
-            {
-                Content  = label,
-                FontSize = 11,
-                Padding  = new Thickness(10, 4, 10, 4),
-            };
-            UiTheme.StyleButton(chip, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText,
-                hoverBackground: LlmChatWindow.BgHoverItem, pressedBackground: LlmChatWindow.BgActiveItem,
-                borderBrush: LlmChatWindow.ColDivider);
-            chip.Click += (_, _) =>
-            {
-                var target = DateTimeOffset.Now.Add(delta);
-                _datePicker.SelectedDate = target.Date;
-                _timePicker.SelectedTime = target.TimeOfDay;
-            };
-            scheduleQuickRow.Children.Add(chip);
-        }
-        DockPanel.SetDock(scheduleQuickRow, Dock.Top);
-
         // ── Blueprint list label ──────────────────────────────────────────
         var listLabel = new TextBlock
         {
@@ -303,18 +235,6 @@ public sealed class TaskBuilderWindow : Window
         UiTheme.StyleButton(runBtn, LlmChatWindow.ColAccent, Brushes.White);
         runBtn.Click += (_, _) => TryConfirmRun();
 
-        var scheduleBtn = new Button
-        {
-            Content    = "⏰  Run Scheduled",
-            FontSize   = 13,
-            FontWeight = FontWeight.SemiBold,
-            Padding    = new Thickness(18, 7, 18, 7),
-        };
-        UiTheme.StyleButton(scheduleBtn, LlmChatWindow.ColScheduledBadgeBg, Brushes.White);
-        ToolTip.SetTip(scheduleBtn,
-            "Schedule this blueprint to start running automatically at the chosen date/time above, instead of right now");
-        scheduleBtn.Click += (_, _) => TryConfirmSchedule();
-
         var footer = new StackPanel
         {
             Orientation         = Orientation.Horizontal,
@@ -323,7 +243,6 @@ public sealed class TaskBuilderWindow : Window
             Margin              = new Thickness(20, 8, 20, 16),
         };
         footer.Children.Add(cancelBtn);
-        footer.Children.Add(scheduleBtn);
         footer.Children.Add(runBtn);
         DockPanel.SetDock(footer, Dock.Bottom);
 
@@ -342,9 +261,6 @@ public sealed class TaskBuilderWindow : Window
         root.Children.Add(globalLabel);
         root.Children.Add(globalBtnRow);
         root.Children.Add(_globalAttachmentStripBorder);
-        root.Children.Add(scheduleLabel);
-        root.Children.Add(schedulePickerRow);
-        root.Children.Add(scheduleQuickRow);
         root.Children.Add(listLabel);
         root.Children.Add(unitButtonsRow);
         root.Children.Add(footer);
@@ -579,41 +495,6 @@ public sealed class TaskBuilderWindow : Window
 
         Close();
     }
-    /// <summary>"Run Scheduled": validates the chosen date/time (must be in the future).</summary>
-    private void TryConfirmSchedule()
-    {
-        if (_units.Count == 0)
-        {
-            ShowError("Add at least one step (Create Prompt or Wait) before scheduling.");
-            return;
-        }
-
-        DateOnly? date = _datePicker.SelectedDate.HasValue
-            ? DateOnly.FromDateTime(_datePicker.SelectedDate.Value.DateTime)
-            : null;
-        TimeSpan? time = _timePicker.SelectedTime;
-
-        if (date == null || time == null)
-        {
-            ShowError("Please pick both a date and a time.");
-            return;
-        }
-
-        var when = new DateTimeOffset(date.Value.ToDateTime(TimeOnly.FromTimeSpan(time.Value)));
-
-        if (when <= DateTimeOffset.Now)
-        {
-            ShowError("Please pick a date/time in the future.");
-            return;
-        }
-
-        if (_existingSession != null)
-            _owner.ScheduleExistingTask(_existingSession, _units, when);
-        else
-            _owner.CreateAndScheduleTask(_units, when);
-
-        Close();
-    }
 
     private void ShowError(string message)
     {
@@ -633,6 +514,8 @@ public sealed class TaskBuilderWindow : Window
         Attachments        = new List<string>(u.Attachments),
         PreloadedToolNames = new List<string>(u.PreloadedToolNames),
         Effort             = u.Effort,
+        SubAgentEffort     = u.SubAgentEffort,
+        WorkerEffort       = u.WorkerEffort,
     };
 
     private static string TruncateForSummary(string text)

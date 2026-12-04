@@ -27,6 +27,68 @@ public static class TeamsApi
     public static List<TeamsRoom> FetchRooms(int maxRooms = 500)
         => Run(c => c.ListRoomsAsync(maxRooms));
 
+    /// <summary>Kinds a room can have. "chat" is also accepted as a filter: every chat that is not a channel and not a meeting.</summary>
+    public static readonly string[] RoomKinds = { "self", "oneOnOne", "group", "meeting", "channel", "chat" };
+
+    /// <summary>
+    /// Rooms that match ALL given filters (both optional). Pure filter, no network call: 'rooms' is the list from
+    /// <see cref="FetchRooms"/>. 'nameContains' is not case sensitive. 'kind' is one of <see cref="RoomKinds"/>.
+    /// </summary>
+    public static List<TeamsRoom> FilterRooms(IEnumerable<TeamsRoom> rooms, string? nameContains, string? kind)
+    {
+        string? k = CheckKind(kind);
+        string? name = string.IsNullOrWhiteSpace(nameContains) ? null : nameContains.Trim();
+        return rooms
+            .Where(r => name == null || r.Name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        r.Id.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+            .Where(r => k == null || TeamsSessionClient.KindMatches(r.Kind, k))
+            .ToList();
+    }
+
+    /// <summary>Rooms of the signed-in user, filtered by name and/or kind. Same as FetchRooms + FilterRooms.</summary>
+    public static List<TeamsRoom> FetchRooms(string? nameContains, string? kind, int maxRooms = 500)
+        => FilterRooms(FetchRooms(maxRooms), nameContains, kind);
+
+    private static string? CheckKind(string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(kind)) return null;
+        string k = kind.Trim();
+        string? known = RoomKinds.FirstOrDefault(x => string.Equals(x, k, StringComparison.OrdinalIgnoreCase));
+        if (known == null)
+            throw new ArgumentException($"Unknown room kind \"{kind}\". Use one of: {string.Join(", ", RoomKinds)}.");
+        return known;
+    }
+
+    /// <summary>Hard limit for one search.</summary>
+    public const int HardMaxSearchResults = 200;
+
+    /// <summary>
+    /// Full text search over all messages the user can see (chats, group chats, meetings, channels), newest first, with
+    /// optional filters (room, room kind, room/team/channel name, sender, date range, files, unread, mentions). READ ONLY.
+    /// The text of a hit is a snippet; read the whole room part with <see cref="ReadMessages"/> using the room id and the time.
+    /// </summary>
+    public static TeamsSearchResult SearchMessages(TeamsSearchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        request.Text ??= "";
+        request.RoomKind = CheckKind(request.RoomKind);
+
+        bool hasFilter =
+            !string.IsNullOrWhiteSpace(request.RoomId) || request.RoomKind != null ||
+            !string.IsNullOrWhiteSpace(request.RoomNameContains) || !string.IsNullOrWhiteSpace(request.TeamNameContains) ||
+            !string.IsNullOrWhiteSpace(request.ChannelNameContains) || !string.IsNullOrWhiteSpace(request.SenderContains) ||
+            !string.IsNullOrWhiteSpace(request.SenderUserId) || request.FromMeOnly ||
+            request.FromUtc.HasValue || request.ToUtc.HasValue || request.HasFiles.HasValue ||
+            request.UnreadOnly || request.MentionedOnly;
+        if (string.IsNullOrWhiteSpace(request.Text) && !hasFilter)
+            throw new ArgumentException("Give a search text or at least one filter.");
+        if (request.FromUtc.HasValue && request.ToUtc.HasValue && request.ToUtc < request.FromUtc)
+            throw new ArgumentException("The end of the date range is before its start.");
+
+        request.MaxResults = Math.Clamp(request.MaxResults, 1, HardMaxSearchResults);
+        return Run(c => c.SearchMessagesAsync(request));
+    }
+
     /// <summary>Newest messages of one room inside the range, oldest first. Null = open end.</summary>
     public static List<TeamsMessage> ReadMessages(string roomId, DateTimeOffset? fromUtc, DateTimeOffset? toUtc, int maxMessages)
     {

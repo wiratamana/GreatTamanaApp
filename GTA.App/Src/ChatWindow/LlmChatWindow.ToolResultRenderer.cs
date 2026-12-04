@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json.Nodes;
@@ -201,7 +201,7 @@ public partial class LlmChatWindow
     }
 
     private static Control MakeResultTextBlock(string text) =>
-        BuildTruncatableTextBlock(text, ColMuted, 0.9);
+        BuildTruncatableTextBlock(text, ColToolOutput, 1.0);
     private sealed class LazyToolResultHost
     {
         private readonly StackPanel _panel;

@@ -11,7 +11,7 @@ namespace GTA.App;
 /// <summary>
 /// The "🧩 Pre-load Tools" window. It is only a thin shell (title, footer, Close):
 /// the real UI is <see cref="ToolPickerPanel"/>, the universal tool picker that every tool-loader GUI shares.
-/// Used by: chat window, scheduler prompt, task builder (global), task step, waiting task step.
+/// Used by: chat window, task builder (global), task step, waiting task step.
 /// </summary>
 public sealed class ToolPreloadPopupWindow : Window
 {

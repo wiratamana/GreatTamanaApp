@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -21,7 +21,10 @@ namespace GTA.Tools
             required: true)]
         [Parameter(index: 1, name: "pattern",
             type: "string",
-            description: "Glob pattern to match file names, e.g. '*.log', '*.cs', 'Test*.txt'.",
+            description: "Glob pattern. Supports * ? [abc] [a-z] [!abc] {cs,md} ** and several patterns separated " +
+                         "by ';'. A pattern without '/' matches the file NAME (e.g. '*.log', 'Test*.txt', " +
+                         "'Tools.IO.[ACD]*.cs', '*.{cs,xaml}'); a pattern with '/' matches the path relative " +
+                         "to 'path' (e.g. 'Src/**/*.cs'). Case-insensitive.",
             required: true)]
         [Parameter(index: 2, name: "recursive",
             type: "boolean",
@@ -54,33 +57,21 @@ namespace GTA.Tools
                     return $"Error: 'max_depth' must be >= 0, but got {maxDepth}.";
             }
 
+            GlobFilter? glob = GlobFilter.TryParse(pattern, out string? globErr);
+            if (glob == null) return "Error: " + globErr;
+
             try
             {
-                var results     = new List<string>();
                 var skippedDirs = new List<string>();
-
-                if (!recursive || maxDepth == 1)
-                {
-                    string[] top = Directory.GetFiles(root, pattern, SearchOption.TopDirectoryOnly);
-                    Array.Sort(top, StringComparer.OrdinalIgnoreCase);
-                    results.AddRange(top);
-                }
-                else if (maxDepth == 0)
-                {
-                    string[] all = Directory.GetFiles(root, pattern, SearchOption.AllDirectories);
-                    Array.Sort(all, StringComparer.OrdinalIgnoreCase);
-                    results.AddRange(all);
-                }
-                else
-                {
-                    // Depth-limited recursive search
-                    CollectFilesWithDepth(root, pattern, maxDepth, 1, results, skippedDirs);
-                    results.Sort(StringComparer.OrdinalIgnoreCase);
-                }
+                int effectiveDepth = !recursive ? 1 : maxDepth;
+                List<string> results = GlobFilter.EnumerateFiles(
+                    root, glob, recursive: effectiveDepth != 1, effectiveDepth, skippedDirs, out int scanned);
 
                 if (results.Count == 0 && skippedDirs.Count == 0)
                     return $"No files matching '{pattern}' found under '{root}'" +
-                           (recursive ? " (searched recursively)." : " (top-level only).");
+                           (recursive ? " (searched recursively" : " (top-level only") +
+                           $"; understood as: {glob.Describe()}; {scanned} file(s) scanned). " +
+                           GlobFilter.SupportedSyntax;
 
                 var sb = new StringBuilder();
                 if (results.Count > 0)
@@ -104,36 +95,6 @@ namespace GTA.Tools
             catch (UnauthorizedAccessException) { return $"Error: Access denied while searching '{root}'."; }
             catch (IOException ex)              { return $"Error: IO error while searching '{root}': {ex.Message}"; }
             catch (Exception ex)                { return $"Error: Unexpected error while searching '{root}': {ex.Message}"; }
-        }
-
-        private static void CollectFilesWithDepth(
-            string dir, string pattern, int maxDepth, int depth,
-            List<string> results, List<string> skipped)
-        {
-            string[] dirFiles;
-            try
-            {
-                dirFiles = Directory.GetFiles(dir, pattern, SearchOption.TopDirectoryOnly);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                skipped.Add(dir);
-                dirFiles = Array.Empty<string>();
-            }
-            foreach (string f in dirFiles)
-                results.Add(f);
-
-            if (depth >= maxDepth) return;
-
-            string[] subDirs;
-            try   { subDirs = Directory.GetDirectories(dir); }
-            catch (UnauthorizedAccessException) { skipped.Add(dir); return; }
-
-            foreach (string sub in subDirs)
-            {
-                try { CollectFilesWithDepth(sub, pattern, maxDepth, depth + 1, results, skipped); }
-                catch (UnauthorizedAccessException) { skipped.Add(sub); }
-            }
         }
     }
 }

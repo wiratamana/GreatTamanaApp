@@ -256,13 +256,20 @@ public partial class LlmChatWindow
                 Debug:        AppConfig.DEFAULT_DEBUG,
                 Files:        attachedFiles ?? new List<string>(),
                 AgentName:    agent.Name,
-                EvidenceDir:  ConversationPersistence.EvidenceDir(session.Id)
+                EvidenceDir:  ConversationPersistence.EvidenceDir(session.Id),
+                // Task-step Sub Agent / Worker effort: Claude only, same lock as the step's own effort above.
+                SubAgentEffort: (llmClient is ClaudeClient && !string.IsNullOrEmpty(runtime.TaskStepSubAgentEffort))
+                    ? TaskUnit.NormalizeEffort(runtime.TaskStepSubAgentEffort, TaskUnit.DefaultSubAgentEffort)
+                    : null,
+                WorkerEffort:   (llmClient is ClaudeClient && !string.IsNullOrEmpty(runtime.TaskStepWorkerEffort))
+                    ? TaskUnit.NormalizeEffort(runtime.TaskStepWorkerEffort, TaskUnit.DefaultWorkerEffort)
+                    : null
             );
 
             var tagSet = new HashSet<string>(agent.ToolTags, StringComparer.OrdinalIgnoreCase);
             var tools  = ToolRegistry.GetSchemaForTags(tagSet);
 
-            // Tools asked for by this run (task step, scheduled prompt, issue watcher) join the session's own set,
+            // Tools asked for by this run (task step) join the session's own set,
             // so they stay for every later reply in the same chat. Before, they lasted for this one run only.
             if (extraPreloadTools != null)
                 foreach (string extra in extraPreloadTools)

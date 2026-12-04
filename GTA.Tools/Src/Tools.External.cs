@@ -31,11 +31,17 @@ namespace GTA.Tools
                          "machine's cmd.exe has NO 'tail'/'head'/'grep'/'less'/'wc'/'sed'/'awk' etc. " +
                          "available — piping into 'tail' (e.g. \"... | tail -n 60\") FAILS with cmd's own " +
                          "\"'tail' is not recognized as an internal or external command...\" error, which " +
-                         "often renders as GARBLED/MOJIBAKE text on screen — that is EXPECTED (cmd prints " +
-                         "that error using the system's local codepage, not a tool malfunction), and simply " +
                          "means the command you piped into doesn't exist here. To limit/filter output " +
                          "instead, use 'findstr' (substring search) or PowerShell, e.g. " +
-                         "powershell -Command \"Get-Content 'file.txt' -Tail 60\" for the last N lines. " +
+                         "powershell -NoProfile -Command \"Get-Content 'file.txt' -Encoding UTF8 -Tail 60\" for the last N lines. " +
+                         "A chain such as \"a && b && c\" (or a & b) prints the output of ALL its commands. " +
+                         "TEXT ENCODING (avoid mojibake): every command runs with the console code page UTF-8 (chcp 65001), so " +
+                         "native programs (dotnet, msbuild, findstr, ...) write UTF-8 — also into files you create with \"> file\". " +
+                         "Windows PowerShell 5.1 reads files as ANSI/Shift-JIS by default, so Get-Content / Select-String / " +
+                         "Import-Csv on such a file give GARBLED text like 繧ｨ繝ｩ繝ｼ. ALWAYS add -Encoding UTF8 there " +
+                         "(Get-Content f.txt -Encoding UTF8; Select-String -Path f.txt -Pattern x -Encoding UTF8), or use " +
+                         "'type' / 'findstr' in cmd, or the read_file / search_line tools. If the result carries a MOJIBAKE " +
+                         "warning, the cause is this encoding mismatch, not a tool malfunction. " +
                          "NETWORK: every command gets the corporate proxy injected by default via " +
                          "HTTP_PROXY/HTTPS_PROXY environment variables. TLS certificate verification stays ON. " +
                          "'scoop' commands (scoop install ...) are supported too: Scoop ignores those variables, so a " +
@@ -45,10 +51,9 @@ namespace GTA.Tools
                          "way to be told to trust this proxy's TLS-inspection (MITM) certificate and MAY " +
                          "fail with a TLS/SSL error — this is a known, accepted risk, not a tool " +
                          "malfunction. OUTPUT SIZE GUARD: if the combined result is estimated (approximate " +
-                         "LLM tokens) to exceed 200,000 tokens, the FULL output is saved to a temp .txt " +
-                         "file and only a head+tail preview (which fits the budget) is returned instead, " +
-                         "with the saved file's path so you can inspect the omitted middle section with " +
-                         "read_line/search_line if needed — this only happens for genuinely huge output " +
+                         "LLM tokens) to exceed 200,000 tokens, NO output is returned at all, only a short " +
+                         "warning that it was too large — run the command again with less output. " +
+                         "This only happens for genuinely huge output " +
                          "(verbose builds, big dumps, etc.), never a tool malfunction. " +
                          "FORBIDDEN POWERSHELL OPTIONS (hard-blocked by this tool — the command is NOT run and an " +
                          "error comes back): (1) -EncodedCommand / -enc / -ec / -e, (2) -WindowStyle Hidden, " +
@@ -344,7 +349,24 @@ namespace GTA.Tools
                     $"run_shell exit code {r.ExitCode} (0x{r.ExitCode:X8}), output {result.Length} chars");
             }
 
-            return ApplyOutputTokenBudget(result + exitNote + timeoutNote);
+            return ApplyOutputTokenBudget(result + exitNote + timeoutNote + (MojibakeHint(result) ?? ""));
+        }
+
+        // UTF-8 text decoded as Shift-JIS (what Windows PowerShell 5.1 does with "Get-Content utf8file.txt") turns every
+        // hiragana / katakana into a pair that starts with one of these rare kanji. Real Japanese text almost never has them.
+        private static readonly Regex Utf8AsSjisMojibakeRegex = new("[繧縺繝]", RegexOptions.CultureInvariant);
+
+        /// <summary>A warning for the model when the output looks like UTF-8 read as Shift-JIS (null when it looks fine).</summary>
+        internal static string? MojibakeHint(string text)
+        {
+            if (string.IsNullOrEmpty(text) || Utf8AsSjisMojibakeRegex.Matches(text).Count < 3) return null;
+            return "\n\n⚠ MOJIBAKE: the text above looks like UTF-8 that was decoded as Shift-JIS (garbled kana such as 繧ｨ繝ｩ繝ｼ). " +
+                   "This is NOT a tool malfunction. This tool runs commands with the UTF-8 console code page (chcp 65001), so files " +
+                   "written by programs (for example \"dotnet build > file.txt\") are UTF-8, but Windows PowerShell 5.1 reads files " +
+                   "as ANSI/Shift-JIS unless told otherwise, and the damage is already done when it prints (it can not be repaired " +
+                   "afterwards). Run it again with -Encoding UTF8 (Get-Content file.txt -Encoding UTF8; " +
+                   "Select-String -Path file.txt -Pattern x -Encoding UTF8), or read the file with 'type file.txt', 'findstr', " +
+                   "or the read_file / search_line tools.";
         }
 
         internal static string ApplyOutputTokenBudget(string fullResult)
@@ -353,78 +375,10 @@ namespace GTA.Tools
             if (estimatedTokens <= RunShellMaxTokens)
                 return fullResult;
 
-            int n = fullResult.Length;
-
-            // prefix[i] = number of ASCII chars among fullResult[0..i)
-            int[] asciiPrefix = new int[n + 1];
-            for (int i = 0; i < n; i++)
-                asciiPrefix[i + 1] = asciiPrefix[i] + (fullResult[i] < 128 ? 1 : 0);
-
-            double Cost(int i) => (asciiPrefix[i] / 4.0) + (i - asciiPrefix[i]);
-            double totalCost = Cost(n);
-
-            const int overheadReserveTokens = 400; // room for the notice text itself
-            int budget = RunShellMaxTokens - overheadReserveTokens;
-            if (budget < 2_000) budget = 2_000; // sanity floor, should never trigger
-
-            int headBudget = budget * 2 / 5; // 40%
-            int tailBudget = budget - headBudget; // 60%
-
-            // Largest headEnd (0..n) with Cost(headEnd) <= headBudget.
-            int lo = 0, hi = n;
-            while (lo < hi)
-            {
-                int mid = lo + (hi - lo + 1) / 2;
-                if (Cost(mid) <= headBudget) lo = mid; else hi = mid - 1;
-            }
-            int headEnd = lo;
-
-            // Smallest tailStart (0..n) with (totalCost - Cost(tailStart)) <= tailBudget.
-            lo = 0; hi = n;
-            while (lo < hi)
-            {
-                int mid = lo + (hi - lo) / 2;
-                if (totalCost - Cost(mid) <= tailBudget) hi = mid; else lo = mid + 1;
-            }
-            int tailStart = lo;
-            if (tailStart < headEnd) tailStart = headEnd; // never overlap
-
-            string head         = fullResult.Substring(0, headEnd);
-            string tail         = fullResult.Substring(tailStart);
-            int    omittedChars = tailStart - headEnd;
-
-            // Save the FULL untruncated text to disk — nothing is actually lost,
-            // it's just not all shoved into this one tool response.
-            string savedPath = Path.Combine(Path.GetTempPath(), $"run_shell_full_output_{Guid.NewGuid():N}.txt");
-            string saveNote;
-            try
-            {
-                File.WriteAllText(savedPath, fullResult, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                saveNote = $"The FULL output was saved to: {savedPath}\n" +
-                           "Use read_line / search_line / get_file_line_count on that path to inspect the " +
-                           "omitted middle section if you need it.";
-            }
-            catch (Exception ex)
-            {
-                saveNote = $"(Could not save the full output to disk — {ex.Message}. The omitted middle " +
-                           "section below is unfortunately not recoverable.)";
-            }
-
-            var sb = new StringBuilder();
-            sb.AppendLine($"⚠ OUTPUT TOO LARGE: estimated ~{estimatedTokens:N0} tokens, over the " +
-                          $"{RunShellMaxTokens:N0}-token limit for a single run_shell response. Showing " +
-                          $"the START and END only ({omittedChars:N0} character(s) omitted from the middle).");
-            sb.AppendLine(saveNote);
-            sb.AppendLine();
-            sb.Append(head);
-            sb.AppendLine();
-            sb.AppendLine();
-            sb.AppendLine($"... [{omittedChars:N0} character(s) OMITTED — see the saved file above for the " +
-                          "full output] ...");
-            sb.AppendLine();
-            sb.Append(tail);
-
-            return sb.ToString();
+            // Too big: return NOTHING of the output (no head/tail cut), only a short warning.
+            return $"⚠ OUTPUT TOO LARGE: about {estimatedTokens:N0} tokens, over the {RunShellMaxTokens:N0}-token limit " +
+                   "for one run_shell response. NO output is returned. Run the command again with less output " +
+                   "(filter with findstr / Select-String, limit with -First / -Tail, or redirect to a file and read part of it).";
         }
 
         private static int ParseOptionalInt(JsonNode? node, int defaultValue)

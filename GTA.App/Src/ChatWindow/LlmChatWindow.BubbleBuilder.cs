@@ -172,7 +172,7 @@ public partial class LlmChatWindow
             if (message.Usage.HasValue && !stillPaused)
             {
                 contentPanel.Children.Add(BuildTokenUsageRow(
-                    message.Usage.Value, isFinal: true, message.CostUsd, message));
+                    message.Usage.Value, isFinal: true, message.CostUsd, message, session));
             }
 
             // A resume continues in THIS bubble: remember its content panel (see AttachToPausedTurnBubble).

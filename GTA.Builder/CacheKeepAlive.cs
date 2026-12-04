@@ -335,7 +335,7 @@ namespace GTA.Builder
         /// Why did a ping that WORKED read nothing from the cache? Three different reasons, each with its own text:
         /// a failed ping before it left the cache unrefreshed / the ping came too late / the history really changed.
         /// </summary>
-        private static string ExplainEmptyCacheRead(double gapSeconds, string? lastFailure, int writtenTokens, int lifetimeSeconds)
+        internal static string ExplainEmptyCacheRead(double gapSeconds, string? lastFailure, int writtenTokens, int lifetimeSeconds)
         {
             string wrote = writtenTokens > 0 ? $" This ping wrote it again ({writtenTokens:N0} tokens)." : "";
 
@@ -352,7 +352,7 @@ namespace GTA.Builder
         }
 
         /// <summary>First part of a failure text (before the " [send 3/3, ..." details), cut to a readable length.</summary>
-        private static string ShortReason(string reason)
+        internal static string ShortReason(string reason)
         {
             int cut = reason.IndexOf(" [send ", StringComparison.Ordinal);
             string s = cut > 0 ? reason[..cut] : reason;

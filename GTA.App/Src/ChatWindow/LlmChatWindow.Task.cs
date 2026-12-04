@@ -31,15 +31,14 @@ public partial class LlmChatWindow
     }
 
     /// <summary>Creates a brand-new ChatSession that is a Task container</summary>
-    internal ChatSession CreateAndRunTask(List<TaskUnit> units, string? forcedBackend = null, string? titleOverride = null)
+    internal ChatSession CreateAndRunTask(List<TaskUnit> units)
     {
         var session = new ChatSession
         {
-            Title         = titleOverride ?? BuildTaskTitle(units),
+            Title         = BuildTaskTitle(units),
             IsFullyLoaded = true,
             IsTask        = true,
             TaskUnits     = units,
-            TaskBackendName = forcedBackend,
         };
 
         _sessions.Insert(0, session);
@@ -189,8 +188,7 @@ public partial class LlmChatWindow
 
         var now = DateTimeOffset.Now;
 
-        // Snapshot with ToArray() — see CheckScheduledPrompts for the same
-        // "don't mutate the list you're iterating" rationale.
+        // Snapshot with ToArray() — don't mutate the list while iterating it.
         foreach (var session in _sessions.ToArray())
         {
             if (session.IsTask &&
@@ -229,6 +227,22 @@ public partial class LlmChatWindow
         SetCountdownText(label, session.TaskScheduledAt.Value);
     }
 
+    private static void SetCountdownText(TextBlock label, DateTimeOffset target)
+    {
+        var remaining = target - DateTimeOffset.Now;
+        label.Text = remaining <= TimeSpan.Zero
+            ? "⏳ Time reached — starting…"
+            : $"⏳ Fires in {FormatCountdown(remaining)}";
+    }
+
+    private static string FormatCountdown(TimeSpan ts)
+    {
+        if (ts.TotalDays >= 1)  return $"{(int)ts.TotalDays}d {ts.Hours}h {ts.Minutes}m";
+        if (ts.TotalHours >= 1) return $"{(int)ts.TotalHours}h {ts.Minutes}m {ts.Seconds}s";
+        if (ts.TotalMinutes >= 1) return $"{(int)ts.TotalMinutes}m {ts.Seconds}s";
+        return $"{ts.Seconds}s";
+    }
+
     /// <summary>Picks the correct main-area placeholder for an empty</summary>
     private Control BuildSessionPlaceholder(ChatSession session)
     {
@@ -242,9 +256,7 @@ public partial class LlmChatWindow
                 : BuildTaskBlueprintPlaceholder(session);
         }
 
-        return session.ScheduledAt.HasValue
-            ? BuildScheduledPlaceholder(session) // see LlmChatWindow.Scheduler.cs
-            : BuildWelcomePlaceholder();          // see LlmChatWindow.Session.cs
+        return BuildWelcomePlaceholder(); // see LlmChatWindow.Session.cs
     }
 
     /// <summary>Rebuilds session's ALREADY-built persistent panel's placeholder content in place</summary>
@@ -425,7 +437,9 @@ public partial class LlmChatWindow
 
                     // This step's own effort. RunLlmAsync applies it on Claude models only (GPT / Gemini ignore it).
                     // Set before BOTH branches below, so a resumed (paused) step uses it too.
-                    child.Runtime.TaskStepEffort = TaskUnit.NormalizeEffort(unit.Effort);
+                    child.Runtime.TaskStepEffort         = TaskUnit.NormalizeEffort(unit.Effort);
+                    child.Runtime.TaskStepSubAgentEffort = TaskUnit.NormalizeEffort(unit.SubAgentEffort, TaskUnit.DefaultSubAgentEffort);
+                    child.Runtime.TaskStepWorkerEffort   = TaskUnit.NormalizeEffort(unit.WorkerEffort, TaskUnit.DefaultWorkerEffort);
                     if (childResume != null)
                     {
                         // This step's turn was paused in the middle (see LlmChatWindow.PauseDump.cs): continue it.
@@ -751,6 +765,12 @@ public partial class LlmChatWindow
                 Effort             = curIdx < parentTask.TaskUnits.Count
                     ? parentTask.TaskUnits[curIdx].Effort
                     : TaskUnit.DefaultEffort,
+                SubAgentEffort     = curIdx < parentTask.TaskUnits.Count
+                    ? parentTask.TaskUnits[curIdx].SubAgentEffort
+                    : TaskUnit.DefaultSubAgentEffort,
+                WorkerEffort       = curIdx < parentTask.TaskUnits.Count
+                    ? parentTask.TaskUnits[curIdx].WorkerEffort
+                    : TaskUnit.DefaultWorkerEffort,
             };
 
             if (insertNext)

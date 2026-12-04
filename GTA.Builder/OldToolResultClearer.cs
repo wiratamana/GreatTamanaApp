@@ -8,7 +8,7 @@ using GTA.Core;
 namespace GTA.Builder
 {
     /// <summary>
-    /// Batch clearing of OLD tool results (Settings: "Clear old tool results", ON by default, see <see cref="FeatureFlags"/>).
+    /// Batch clearing of OLD tool results (Settings: "Clear old tool results", OFF by default, see <see cref="FeatureFlags"/>).
     ///
     /// WHY: tool results (a read_file of 800 lines, a big search) are the largest part of a long history, and the model
     /// rarely needs the full text again after it has used it. Every round sends the whole history again, so they are paid

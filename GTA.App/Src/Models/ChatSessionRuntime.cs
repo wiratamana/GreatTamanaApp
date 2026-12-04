@@ -22,8 +22,6 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
     /// <summary>Cancels ONLY the in-flight HTTP attempt of the current round (Retry button semantics).</summary>
     public Action? CurrentCancelAttempt { get; set; } = null;
 
-    public TextBlock? ScheduledCountdownLabel { get; set; } = null;
-
     public TextBlock? TaskScheduledCountdownLabel { get; set; } = null;
 
     public int TaskCurrentUnitIndex { get; set; } = -1;
@@ -111,6 +109,12 @@ public sealed class ChatSessionRuntime : IPromptInjectionQueue
     /// null = use the agent's own effort. Applied on Claude models ONLY (see RunLlmAsync).
     /// </summary>
     public string? TaskStepEffort { get; set; } = null;
+
+    /// <summary>Effort of the Sub Agents dispatched in this Task step's chat. null = no override (Claude models only).</summary>
+    public string? TaskStepSubAgentEffort { get; set; } = null;
+
+    /// <summary>Effort of the Workers dispatched in this Task step's chat. null = no override (Claude models only).</summary>
+    public string? TaskStepWorkerEffort { get; set; } = null;
 
     /// <summary>
     /// Tools the AI loaded by itself with load_tools during a turn. Before, they vanished on the next message,

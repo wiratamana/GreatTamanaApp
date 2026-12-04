@@ -259,7 +259,7 @@ internal sealed class ToolCallSection
     public void SetParams(string? inputJson)
     {
         InputJson = inputJson;
-        _summary.Text = _isShrink ? "writing the handover — the history will be replaced" : (PickSummary(inputJson) ?? "");
+        _summary.Text = _isShrink ? "writing the handover — the history will be replaced" : (PickSummary(inputJson, ToolName) ?? "");
         if (_live)
         {
             _running = true;
@@ -560,12 +560,17 @@ internal sealed class ToolCallSection
     };
 
     /// <summary>One-line summary for the header: the most telling parameter value.</summary>
-    internal static string? PickSummary(string? inputJson)
+    internal static string? PickSummary(string? inputJson, string? toolName = null)
     {
         if (string.IsNullOrWhiteSpace(inputJson)) return null;
         try
         {
             if (JsonNode.Parse(inputJson) is not JsonObject obj || obj.Count == 0) return "(no parameters)";
+
+            // search_in_dir / search_line: path + query + filter + flags, same line as the live card.
+            if (toolName is "search_in_dir" or "search_line")
+                return SearchParamsText.Header(k =>
+                    obj.TryGetPropertyValue(k, out var v) && v != null ? ScalarToText(v) : null);
 
             foreach (string k in SummaryKeys)
                 if (obj.TryGetPropertyValue(k, out var v) && v != null)

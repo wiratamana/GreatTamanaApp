@@ -8,7 +8,7 @@ using GTA.Core;
 namespace GTA.App;
 
 /// <summary>
-/// The ⚙ Settings window of the top-right menu: switches for three features (all ON by default).
+/// The ⚙ Settings window of the top-right menu: switches for three features (ON by default, except "Clear old tool results").
 ///   • Context shrink — the tool context_shrink and the "your context is large" notice.
 ///   • Workers        — a Sub Agent may dispatch Workers.
 ///   • Clear old tool results — old, big tool results become a short placeholder in a large context.
@@ -38,7 +38,7 @@ public sealed class FeaturesWindow : Window
             FontWeight = FontWeight.SemiBold,
             Foreground = LlmChatWindow.ColText,
         });
-        root.Children.Add(Muted("All features are ON by default. A change is applied at once and saved. Close the window when you are done."));
+        root.Children.Add(Muted("All features are ON by default, except 'Clear old tool results' (it forces a full prompt-cache rewrite). A change is applied at once and saved. Close the window when you are done."));
 
         // ── Context shrink ──
         root.Children.Add(Divider());
@@ -50,10 +50,19 @@ public sealed class FeaturesWindow : Window
         };
         root.Children.Add(shrink);
         root.Children.Add(Muted(
-            "When the prompt of a model call reaches 500,000 tokens, the AI gets a notice to call the tool context_shrink. " +
+            "When the prompt of a model call reaches the trigger size below, the AI gets a notice to call the tool context_shrink. " +
             "The tool deletes the whole history and starts a fresh one: the AI's own handover brief + your original words. " +
             "The chat window keeps everything and shows a ✂ marker. Works for the main chat, Sub Agents and Workers.\n" +
             "OFF = the tool is not offered, no notice is sent, and a call to it is refused."));
+        root.Children.Add(ThresholdRow(
+            "Trigger at (tokens):",
+            () => FeatureFlags.ContextShrinkThresholdTokens,
+            v  => FeatureFlags.ContextShrinkThresholdTokens = v,
+            FeatureFlags.ContextShrinkThresholdMin, FeatureFlags.ContextShrinkThresholdMax,
+            AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS, "Context shrink trigger"));
+        root.Children.Add(Muted(
+            "A change is used from the next message on. If the AI ignores the notice, it comes again after the prompt grew by another " +
+            $"{AppConfig.CONTEXT_SHRINK_RESUGGEST_STEP:N0} tokens."));
         root.Children.Add(Warn(
             "Changing this changes the tool list. A chat that is already running writes its prompt cache once again at its next " +
             "message. If you turn it OFF while a chat is already huge, that chat stays huge."));
@@ -83,14 +92,22 @@ public sealed class FeaturesWindow : Window
         };
         root.Children.Add(clearOld);
         root.Children.Add(Muted(
-            $"When the context reaches about {AppConfig.TOOL_RESULT_CLEAR_TRIGGER_TOKENS:N0} tokens, the text of OLD tool results (a big read_file, a big search, ...) " +
+            "When the context reaches the trigger size below, the text of OLD tool results (a big read_file, a big search, ...) " +
             $"is replaced by a short placeholder. The newest {AppConfig.TOOL_RESULT_CLEAR_KEEP_LAST} results are always kept. The tool call itself stays, " +
             "so the AI knows what it did and can call the tool again if it needs the content. Results of ask_questions, Sub Agents and Gemini are never cleared. " +
             "It is done in one big batch, and only when it saves a lot.\n" +
             "OFF = the history is never changed this way. The chat window always shows everything, in both cases."));
+        root.Children.Add(ThresholdRow(
+            "Trigger at (tokens):",
+            () => FeatureFlags.ClearOldToolResultsThresholdTokens,
+            v  => FeatureFlags.ClearOldToolResultsThresholdTokens = v,
+            FeatureFlags.ClearOldToolResultsThresholdMin, FeatureFlags.ClearOldToolResultsThresholdMax,
+            AppConfig.TOOL_RESULT_CLEAR_TRIGGER_TOKENS, "Clear old tool results trigger"));
         root.Children.Add(Warn(
             "Clearing edits the middle of the history, so the prompt cache is written once again at the next model call (cache write price, 1.25x). " +
-            "After that the cache works normally again. It applies to the main chat only (not to Sub Agents and Workers)."));
+            "After that the cache works normally again. It applies to the main chat only (not to Sub Agents and Workers). " +
+            "A lower trigger clears more often (each time costs one cache re-write). Keep it BELOW the context shrink trigger, " +
+            "or the shrink will empty the context before old results are cleared."));
 
         _status = new TextBlock { FontSize = 11, Foreground = LlmChatWindow.ColMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
         root.Children.Add(_status);
@@ -107,7 +124,14 @@ public sealed class FeaturesWindow : Window
         closeBtn.Click += (_, _) => Close();
         root.Children.Add(closeBtn);
 
-        Content = root;
+        // The window got taller (two threshold rows): scroll instead of running off a small screen.
+        MaxHeight = 860;
+        Content   = new ScrollViewer
+        {
+            Content                       = root,
+            VerticalScrollBarVisibility   = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+        };
     }
 
     private void Persist(string what)
@@ -117,6 +141,99 @@ public sealed class FeaturesWindow : Window
         _status.Text = error == null
             ? $"Saved ({what}). File: {FeatureFlags.FilePath}"
             : $"⚠ The switch is applied for this run, but it could NOT be saved: {error}";
+    }
+
+    /// <summary>
+    /// "label [ 500,000 ] [Reset]" — a token threshold. The value is applied (and saved) when the user presses Enter or leaves the box.
+    /// A bad number is refused with a red message; a number outside min..max is refused too (the old value stays).
+    /// </summary>
+    private Control ThresholdRow(string label, Func<int> get, Action<int> set, int min, int max, int defaultValue, string persistName)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing     = 8,
+            Margin      = new Thickness(26, 2, 0, 2),
+        };
+
+        row.Children.Add(new TextBlock
+        {
+            Text              = label,
+            FontSize          = 12,
+            Foreground        = LlmChatWindow.ColText,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var box = new TextBox
+        {
+            Text              = get().ToString("N0"),
+            Width             = 130,
+            FontSize          = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        UiTheme.StyleTextBox(box, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText);
+        ToolTip.SetTip(box, $"Allowed: {min:N0} – {max:N0} tokens. Default: {defaultValue:N0}. Press Enter to apply.");
+        row.Children.Add(box);
+
+        var reset = new Button
+        {
+            Content           = "Reset",
+            FontSize          = 11,
+            Padding           = new Thickness(10, 4, 10, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        UiTheme.StyleButton(reset, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText);
+        ToolTip.SetTip(reset, $"Back to the default ({defaultValue:N0})");
+        row.Children.Add(reset);
+
+        var info = new TextBlock
+        {
+            FontSize          = 11,
+            Foreground        = LlmChatWindow.ColMuted,
+            VerticalAlignment = VerticalAlignment.Center,
+            Text              = $"default {defaultValue:N0}",
+        };
+        row.Children.Add(info);
+
+        void Apply()
+        {
+            string raw = (box.Text ?? string.Empty)
+                .Replace(",", "").Replace("_", "").Replace(" ", "").Replace(".", "").Trim();
+            if (!int.TryParse(raw, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int value))
+            {
+                info.Foreground = new SolidColorBrush(Color.FromRgb(230, 120, 120));
+                info.Text       = "Not a whole number — the old value is kept.";
+                box.Text        = get().ToString("N0");
+                return;
+            }
+            if (value < min || value > max)
+            {
+                info.Foreground = new SolidColorBrush(Color.FromRgb(230, 120, 120));
+                info.Text       = $"Must be {min:N0} – {max:N0} — the old value is kept.";
+                box.Text        = get().ToString("N0");
+                return;
+            }
+
+            box.Text = value.ToString("N0");
+            if (value == get())
+            {
+                info.Foreground = LlmChatWindow.ColMuted;
+                info.Text       = $"default {defaultValue:N0}";
+                return;
+            }
+
+            set(value);
+            Persist(persistName);
+            info.Foreground = LlmChatWindow.ColMuted;
+            info.Text       = value == defaultValue ? "default" : $"default {defaultValue:N0}";
+        }
+
+        box.KeyDown   += (_, e) => { if (e.Key == Avalonia.Input.Key.Enter) Apply(); };
+        box.LostFocus += (_, _) => Apply();
+        reset.Click   += (_, _) => { box.Text = defaultValue.ToString("N0"); Apply(); };
+
+        return row;
     }
 
     private static CheckBox MakeCheck(string text, bool isChecked)

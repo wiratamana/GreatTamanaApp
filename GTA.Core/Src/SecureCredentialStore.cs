@@ -37,12 +37,30 @@ public static class SecureCredentialStore
 {
     public const string FileName = "my_credentials.dat";
 
-    /// <summary>Keys the user types in the Settings window. They ship EMPTY in a fresh release.</summary>
+    /// <summary>
+    /// Every service has its own login fields: Jira, SMC, Outlook ("primaryaccount"), Teams, IBM Cloud, Box.
+    /// Each one can optionally REUSE the login of another one (cred_&lt;name&gt;_usesame).
+    /// </summary>
+    public static readonly string[] UserAccountNames =
+    {
+        "jiraapitoken", "smc", "primaryaccount", "teams", "ibmcloud", "box",
+    };
+
+    /// <summary>
+    /// Keys the user types in the Settings window. They ship EMPTY in a fresh release.
+    /// The *_usesame keys are the "Same as ..." choice of each account in Settings.
+    /// cred_teamsbox_* is the OLD shared Teams + Box login, kept only as a migration fallback.
+    /// Keep this list in sync with $UserCredentialKeys in tools\Pack-CoWorkerConfig.ps1.
+    /// </summary>
     public static readonly string[] UserCredentialKeys =
     {
-        "cred_jiraapitoken_id",    "cred_jiraapitoken_password",
-        "cred_primaryaccount_id",  "cred_primaryaccount_password",
-        "cred_mailaccount_id",     "cred_mailaccount_password",
+        "cred_jiraapitoken_id",    "cred_jiraapitoken_password",    "cred_jiraapitoken_usesame",
+        "cred_smc_id",             "cred_smc_password",             "cred_smc_usesame",
+        "cred_primaryaccount_id",  "cred_primaryaccount_password",  "cred_primaryaccount_usesame",
+        "cred_teams_id",           "cred_teams_password",           "cred_teams_usesame",
+        "cred_ibmcloud_id",        "cred_ibmcloud_password",        "cred_ibmcloud_usesame",
+        "cred_box_id",             "cred_box_password",             "cred_box_usesame",
+        "cred_teamsbox_id",        "cred_teamsbox_password",        "cred_teamsbox_usesame",
     };
 
     private static readonly byte[] Magic = { (byte)'G', (byte)'T', (byte)'A', (byte)'C' };
@@ -66,15 +84,23 @@ public static class SecureCredentialStore
     /// <summary>Changes every time the in-memory values change. InitSettings uses it to refresh its cache.</summary>
     public static long Version { get { EnsureLoaded(); return _version; } }
 
-    /// <summary>True when any user credential (Settings window field) is still empty.</summary>
+    /// <summary>
+    /// True when any account of the Settings window has no credential yet.
+    /// An account that reuses another account (cred_&lt;name&gt;_usesame) counts as filled.
+    /// </summary>
     public static bool UserCredentialsIncomplete()
     {
         EnsureLoaded();
         lock (_lock)
         {
-            foreach (string key in UserCredentialKeys)
-                if (!_values.TryGetValue(key, out string? v) || string.IsNullOrWhiteSpace(v))
+            foreach (string name in UserAccountNames)
+            {
+                if (_values.TryGetValue(CredentialManager.LinkKey(name), out string? link) && !string.IsNullOrWhiteSpace(link))
+                    continue;
+                if (!_values.TryGetValue("cred_" + name + "_id", out string? id) || string.IsNullOrWhiteSpace(id) ||
+                    !_values.TryGetValue("cred_" + name + "_password", out string? pw) || string.IsNullOrWhiteSpace(pw))
                     return true;
+            }
             return false;
         }
     }

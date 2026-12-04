@@ -124,9 +124,7 @@ namespace GTA.Tools
                     throw;
                 }
 
-                long zipSize = new FileInfo(dest).Length;
-                return $"Created archive '{dest}' ({ToolsIOHelpers.FormatBytes(zipSize)}) " +
-                       $"containing {fileCount} file(s) from '{src}'.";
+                return ToolsIO.SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while creating archive '{dest}'."; }
             catch (InvalidDataException ex)     { return $"Error: Archive format error: {ex.Message}"; }
@@ -277,11 +275,10 @@ namespace GTA.Tools
                     }
                 }
 
-                string msg = $"Extracted {extracted} file(s) from '{src}' to '{dest}'.";
-                if (skipped > 0)
-                    msg += $" Skipped {skipped} existing file(s) (overwrite=false).";
-
-                return msg;
+                // Plain "success"; only a real surprise (existing files NOT overwritten) is reported.
+                return ToolsIO.SuccessWithNote(skipped > 0
+                    ? $"NOTE: skipped {skipped} existing file(s) (overwrite=false)."
+                    : null);
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while extracting to '{dest}'."; }
             catch (InvalidDataException ex)     { return $"Error: Invalid or corrupt zip archive: {ex.Message}"; }

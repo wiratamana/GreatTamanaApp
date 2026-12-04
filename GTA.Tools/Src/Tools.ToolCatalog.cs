@@ -69,7 +69,7 @@ namespace GTA.Tools
             new Category(
                 "teams",
                 "Microsoft Teams (READ ONLY for you): list chat rooms with their ids (teams_fetch_room_id), " +
-                "read messages of a room by date range (teams_read_messages), look up a user's display name " +
+                "read messages of a room by date range (teams_read_messages), SEARCH message text over all rooms with filters (teams_search_messages), look up a user's display name " +
                 "(teams_fetch_user_name), and read the Activity feed: @mentions, replies, reactions (teams_fetch_notifications). " +
                 "Also CALENDARS of any colleague: read events (teams_fetch_calendar) and find a meeting time when several " +
                 "people are all free (teams_find_free_time). " +

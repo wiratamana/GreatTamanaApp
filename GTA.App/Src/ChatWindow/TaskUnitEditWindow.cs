@@ -41,7 +41,9 @@ public sealed class TaskUnitEditWindow : Window
     private Button?                  _toolsBtn;
 
     // ── Per-step effort — Prompt kind only (Claude models only at run time) ─
-    private ComboBox?                _effortCombo;
+    private ComboBox?                _effortCombo;          // Orchestrator (the step's own chat)
+    private ComboBox?                _subAgentEffortCombo;  // Sub-Agents dispatched during the step
+    private ComboBox?                _workerEffortCombo;    // Workers dispatched during the step
 
     public TaskUnitEditWindow(
         TaskUnitKind kind, TaskUnit? existing = null,
@@ -70,9 +72,9 @@ public sealed class TaskUnitEditWindow : Window
 
         Title                 = kind == TaskUnitKind.Prompt ? "💬 Prompt Step" : "⏱ Wait Step";
         Width                 = kind == TaskUnitKind.Prompt ? 460 : 560;
-        Height                = kind == TaskUnitKind.Prompt ? 545 : 420;
+        Height                = kind == TaskUnitKind.Prompt ? 640 : 420;
         MinWidth              = kind == TaskUnitKind.Prompt ? 380 : 500;
-        MinHeight             = kind == TaskUnitKind.Prompt ? 465 : 380;
+        MinHeight             = kind == TaskUnitKind.Prompt ? 560 : 380;
         Background            = LlmChatWindow.BgMain;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         CanResize             = true;
@@ -216,53 +218,80 @@ public sealed class TaskUnitEditWindow : Window
             DockPanel.SetDock(actionRow, Dock.Top);
             root.Children.Add(actionRow);
 
-            // ── "Effort" — THIS step's reasoning effort (Claude models ONLY) ──
-            var effortLabel = new TextBlock
+            // ── "Effort" — THIS step's reasoning effort for the Orchestrator, its Sub-Agents and its Workers (Claude ONLY) ──
+            ComboBox MakeEffortCombo(string? selected, string fallback, string tip)
             {
-                Text              = "Effort",
+                var combo = new ComboBox
+                {
+                    MinWidth          = 110,
+                    FontSize          = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                UiTheme.StyleComboBox(combo, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText,
+                    hoverBackground: LlmChatWindow.BgHoverItem, pressedBackground: LlmChatWindow.BgActiveItem,
+                    borderBrush: LlmChatWindow.ColDivider);
+                foreach (string level in TaskUnit.EffortLevels)
+                    combo.Items.Add(level);
+                combo.SelectedItem = TaskUnit.NormalizeEffort(selected, fallback);
+                ToolTip.SetTip(combo, tip + "\nApplies to Claude models ONLY. On GPT or Gemini this value is ignored.");
+                return combo;
+            }
+
+            _effortCombo = MakeEffortCombo(existing?.Effort, TaskUnit.DefaultEffort,
+                "Reasoning effort of the main agent (orchestrator) for THIS step: low / medium / high / xhigh / max " +
+                $"(default: {TaskUnit.DefaultEffort}).");
+            _subAgentEffortCombo = MakeEffortCombo(existing?.SubAgentEffort, TaskUnit.DefaultSubAgentEffort,
+                "Reasoning effort of the Sub-Agents the orchestrator dispatches during THIS step " +
+                $"(default: {TaskUnit.DefaultSubAgentEffort}).");
+            _workerEffortCombo = MakeEffortCombo(existing?.WorkerEffort, TaskUnit.DefaultWorkerEffort,
+                "Reasoning effort of the Workers the Sub-Agents dispatch during THIS step " +
+                $"(default: {TaskUnit.DefaultWorkerEffort}).");
+
+            TextBlock MakeEffortLabel(string text) => new TextBlock
+            {
+                Text              = text,
                 FontSize          = 12,
                 Foreground        = LlmChatWindow.ColMuted,
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            _effortCombo = new ComboBox
+            var effortHeader = new TextBlock
             {
-                MinWidth          = 110,
-                FontSize          = 12,
-                VerticalAlignment = VerticalAlignment.Center,
+                Text       = "Effort  (Claude models only)",
+                FontSize   = 12,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = LlmChatWindow.ColMuted,
+                Margin     = new Thickness(20, 4, 20, 4),
             };
-            UiTheme.StyleComboBox(_effortCombo, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText,
-                hoverBackground: LlmChatWindow.BgHoverItem, pressedBackground: LlmChatWindow.BgActiveItem,
-                borderBrush: LlmChatWindow.ColDivider);
-            foreach (string level in TaskUnit.EffortLevels)
-                _effortCombo.Items.Add(level);
-            _effortCombo.SelectedItem = TaskUnit.NormalizeEffort(existing?.Effort);
+            DockPanel.SetDock(effortHeader, Dock.Top);
+            root.Children.Add(effortHeader);
 
-            const string effortTip =
-                "Reasoning effort for THIS step: low / medium / high / xhigh / max (default: xhigh).\n" +
-                "Applies to Claude models ONLY. On GPT or Gemini this value is ignored.";
-            ToolTip.SetTip(_effortCombo, effortTip);
-            ToolTip.SetTip(effortLabel, effortTip);
-
-            var effortNote = new TextBlock
+            var effortGrid = new Grid
             {
-                Text              = "Claude models only",
-                FontSize          = 11,
-                Foreground        = LlmChatWindow.ColMuted,
-                VerticalAlignment = VerticalAlignment.Center,
+                ColumnDefinitions = new ColumnDefinitions("Auto,Auto"),
+                RowDefinitions    = new RowDefinitions("Auto,Auto,Auto"),
+                Margin            = new Thickness(20, 0, 20, 8),
             };
-
-            var effortRow = new StackPanel
+            (string Label, ComboBox Combo)[] effortRows =
             {
-                Orientation = Orientation.Horizontal,
-                Spacing     = 8,
-                Margin      = new Thickness(20, 0, 20, 8),
+                ("Orchestrator", _effortCombo),
+                ("Sub-Agent",    _subAgentEffortCombo),
+                ("Worker",       _workerEffortCombo),
             };
-            effortRow.Children.Add(effortLabel);
-            effortRow.Children.Add(_effortCombo);
-            effortRow.Children.Add(effortNote);
-            DockPanel.SetDock(effortRow, Dock.Top);
-            root.Children.Add(effortRow);
+            for (int r = 0; r < effortRows.Length; r++)
+            {
+                TextBlock lbl = MakeEffortLabel(effortRows[r].Label);
+                lbl.Margin = new Thickness(0, 0, 16, 6);
+                effortRows[r].Combo.Margin = new Thickness(0, 0, 0, 6);
+                Grid.SetRow(lbl, r);
+                Grid.SetColumn(lbl, 0);
+                Grid.SetRow(effortRows[r].Combo, r);
+                Grid.SetColumn(effortRows[r].Combo, 1);
+                effortGrid.Children.Add(lbl);
+                effortGrid.Children.Add(effortRows[r].Combo);
+            }
+            DockPanel.SetDock(effortGrid, Dock.Top);
+            root.Children.Add(effortGrid);
 
             // Attachment chip strip — hidden until at least one file is attached.
             _attachmentChipsPanel = new StackPanel
@@ -641,6 +670,8 @@ public sealed class TaskUnitEditWindow : Window
             unit.Attachments        = new List<string>(_attachments);
             unit.PreloadedToolNames = _selectedTools.ToList();
             unit.Effort             = TaskUnit.NormalizeEffort(_effortCombo?.SelectedItem as string);
+            unit.SubAgentEffort     = TaskUnit.NormalizeEffort(_subAgentEffortCombo?.SelectedItem as string, TaskUnit.DefaultSubAgentEffort);
+            unit.WorkerEffort       = TaskUnit.NormalizeEffort(_workerEffortCombo?.SelectedItem as string, TaskUnit.DefaultWorkerEffort);
             Result = unit;
         }
         else

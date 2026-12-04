@@ -36,7 +36,10 @@ namespace GTA.Tools
             required: true)]
         [Parameter(index: 2, name: "filter",
             type: "string",
-            description: "Glob file filter, e.g. '*.cs' or '*.txt'. Defaults to '*' (all files).",
+            description: "Glob file filter. Supports * ? [abc] [a-z] [!abc] {cs,md} ** and several patterns " +
+                         "separated by ';'. A pattern without '/' matches the file NAME (e.g. '*.cs', " +
+                         "'Tools.IO.[ACD]*.cs', '*.{cs,xaml}'); a pattern with '/' matches the path relative " +
+                         "to 'path' (e.g. 'Src/**/*.cs'). Case-insensitive. Defaults to '*' (all files).",
             required: false)]
         [Parameter(index: 3, name: "recursive",
             type: "boolean",
@@ -44,7 +47,10 @@ namespace GTA.Tools
             required: false)]
         [Parameter(index: 4, name: "use_regex",
             type: "boolean",
-            description: "If true, 'content' is treated as a .NET regular expression. Defaults to false.",
+            description: "If true, 'content' is a .NET regular expression, e.g. 'void (Style|Apply)\\w*\\(' — special characters " +
+                         "( ) [ ] { } . * + ? | ^ $ must be escaped with a backslash to match literally. Without use_regex " +
+                         "(default false) the text is searched literally, so '|' does NOT mean 'or'. A regex with unbalanced " +
+                         "brackets is repaired automatically (or searched as plain text) and the result starts with a NOTE.",
             required: false)]
         [Parameter(index: 5, name: "match_case",
             type: "boolean",
@@ -66,6 +72,86 @@ namespace GTA.Tools
             description: "Matching lines longer than this are truncated with '…'. Defaults to 300 characters.",
             required: false)]
         public static object SearchInDir(JsonObject input)
+        {
+            // The model sometimes uses grep-style parameter names. Accept them instead of failing.
+            input = NormalizeSearchAliases(input, out bool patternAliasUsed);
+
+            object first = SearchInDirCore(input);
+
+            // Regex-looking text searched literally with no hit (e.g. "a|b|c\.js" without use_regex): retry once as a regex.
+            // Only when the caller did not set use_regex at all. A literal search for such text is almost never intended.
+            if (first is string firstText &&
+                input["use_regex"] == null &&
+                firstText.StartsWith("No matches", StringComparison.OrdinalIgnoreCase) &&
+                input["content"]?.GetValue<string>() is string q && LooksLikeRegex(q, patternAliasUsed))
+            {
+                JsonObject retry = (JsonObject)input.DeepClone();
+                retry["use_regex"] = true;
+                object second = SearchInDirCore(retry);
+                if (second is string secondText &&
+                    !secondText.StartsWith("No matches", StringComparison.OrdinalIgnoreCase) &&
+                    !secondText.StartsWith("Error", StringComparison.OrdinalIgnoreCase))
+                {
+                    return "NOTE: 'use_regex' was not set and the literal text had no match, so it was searched as a regular " +
+                           "expression (use_regex=true). Set use_regex=true yourself next time.\n" + secondText;
+                }
+            }
+
+            return first;
+        }
+
+        // alias -> real parameter name. A string alias is only used for a string parameter, a bool alias only for a bool one.
+        private static readonly (string Alias, string Real)[] SearchAliases =
+        {
+            ("pattern", "content"), ("regex", "content"), ("query", "content"), ("search", "content"),
+            ("text", "content"), ("search_text", "content"), ("search_term", "content"), ("keyword", "content"),
+            ("file_pattern", "filter"), ("glob", "filter"), ("include", "filter"), ("file_filter", "filter"),
+            ("file_glob", "filter"), ("files", "filter"), ("file_type", "filter"),
+            ("directory", "path"), ("dir", "path"), ("folder", "path"),
+            ("regex", "use_regex"), ("regexp", "use_regex"), ("is_regex", "use_regex"),
+            ("case_sensitive", "match_case"), ("ignore_case", "match_case"),
+        };
+
+        private static bool IsStringNode(JsonNode? n) => n is JsonValue v && v.TryGetValue(out string? _);
+        private static bool IsBoolNode(JsonNode? n)   => n is JsonValue v && v.TryGetValue(out bool _);
+
+        private static JsonObject NormalizeSearchAliases(JsonObject input, out bool patternAliasUsed)
+        {
+            patternAliasUsed = false;
+            JsonObject? copy = null;
+            foreach (var (alias, real) in SearchAliases)
+            {
+                JsonNode? src = (copy ?? input)[alias];
+                if (src == null) continue;
+
+                bool realIsBool = real == "use_regex" || real == "match_case";
+                if (realIsBool ? !IsBoolNode(src) : !IsStringNode(src)) continue;
+
+                // A real parameter that is already given (non-empty) wins over an alias.
+                JsonNode? existing = (copy ?? input)[real];
+                if (existing != null && !(existing is JsonValue ev && ev.TryGetValue(out string? es) && string.IsNullOrEmpty(es)))
+                    continue;
+
+                copy ??= (JsonObject)input.DeepClone();
+                JsonNode value = copy[alias]!.DeepClone();
+                if (alias == "ignore_case") value = JsonValue.Create(!value.GetValue<bool>())!;   // inverse meaning
+                copy.Remove(real);
+                copy[real] = value;
+
+                if (real == "content" && (alias == "pattern" || alias == "regex")) patternAliasUsed = true;
+                // 'regex': "<text>" means: this text IS a regular expression.
+                if (real == "content" && alias == "regex" && copy["use_regex"] == null) copy["use_regex"] = true;
+            }
+            return copy ?? input;
+        }
+
+        private static bool LooksLikeRegex(string q, bool patternAliasUsed)
+        {
+            if (q.Contains('|') || q.Contains('\\') || q.Contains(".*") || q.Contains(".+")) return true;
+            return patternAliasUsed && (q.StartsWith('^') || q.EndsWith('$'));
+        }
+
+        private static object SearchInDirCore(JsonObject input)
         {
             // 'path' may be a directory (search all files in it) or a single file (search just that file).
             string? rawPath = input["path"]?.GetValue<string>();
@@ -99,43 +185,38 @@ namespace GTA.Tools
             int maxLineLen = ToolsIOHelpers.TryGetInt(input["max_line_length"], out int mll) ? mll : 300;
             if (maxLineLen <= 0) maxLineLen = 300;
 
-            string pattern = useRegex ? query : Regex.Escape(query);
-            RegexOptions options = matchCase ? RegexOptions.None : RegexOptions.IgnoreCase;
-
-            Regex regex;
-            try
-            {
-                regex = new Regex(pattern, options, TimeSpan.FromSeconds(5));
-            }
-            catch (ArgumentException ex)
-            {
-                return $"Error: Invalid regex pattern — {ex.Message}";
-            }
+            // A broken regex (e.g. an unescaped '(') is repaired or searched as plain text, with a NOTE — see SearchPattern.
+            Regex regex = SearchPattern.Build(query, useRegex, matchCase, wholeWord: false, out string? patternNote);
+            string noteLine = patternNote == null ? string.Empty : patternNote + "\n";
+            string? noMatchHint = SearchPattern.NoMatchHint(query, useRegex);
 
             // 'path' points to a FILE: search just that file (see SearchSingleFile).
             if (filePath != null)
             {
                 // One file: use the per-file limit if the caller gave one, else the total limit.
                 int fileLimit = input["max_matches_per_file"] != null ? maxPerFile : maxTotal;
-                return SearchSingleFile(filePath, query, regex, Math.Min(fileLimit, maxTotal), maxLineLen);
+                string single = SearchSingleFile(filePath, query, regex, Math.Min(fileLimit, maxTotal), maxLineLen);
+                return noteLine + single +
+                       (noMatchHint != null && single.StartsWith("No matches", StringComparison.OrdinalIgnoreCase) ? "\n" + noMatchHint : string.Empty);
             }
 
-            SearchOption searchOption = recursive
-                ? SearchOption.AllDirectories
-                : SearchOption.TopDirectoryOnly;
+            GlobFilter? glob = GlobFilter.TryParse(filter, out string? globErr);
+            if (glob == null) return "Error: " + globErr;
 
-            string[] files;
+            List<string> files;
+            List<string> skippedDirs = new();
+            int scanned;
             try
             {
-                files = Directory.GetFiles(dirPath, filter, searchOption);
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                files = GlobFilter.EnumerateFiles(dirPath, glob, recursive, 0, skippedDirs, out scanned);
             }
-            catch (UnauthorizedAccessException) { return $"Error: Access denied while enumerating '{dirPath}'."; }
-            catch (IOException ex)              { return $"Error: IO error while enumerating '{dirPath}': {ex.Message}"; }
-            catch (Exception ex)                { return $"Error: Unexpected error while enumerating '{dirPath}': {ex.Message}"; }
+            catch (Exception ex) { return $"Error: Unexpected error while enumerating '{dirPath}': {ex.Message}"; }
 
-            if (files.Length == 0)
-                return $"No files found in '{dirPath}' matching filter '{filter}'.";
+            if (files.Count == 0)
+                return $"No files found in '{dirPath}' matching filter '{filter}' " +
+                       $"(understood as: {glob.Describe()}; {scanned} file(s) scanned" +
+                       (recursive ? ", sub-directories included" : ", top folder only") + "). " +
+                       GlobFilter.SupportedSyntax;
 
             var sb         = new StringBuilder();
             int totalFiles = 0;
@@ -231,13 +312,18 @@ namespace GTA.Tools
                     sb.Append("... ").Append(remaining).Append(" more match(es) in this file\n");
             }
 
+            string skippedNote = skippedDirs.Count > 0
+                ? $"\nWARNING: {skippedDirs.Count} folder(s) could not be read and were skipped."
+                : string.Empty;
+
             if (totalHits == 0)
-                return $"No matches found for \"{query}\" in '{dirPath}' (filter: {filter}).";
+                return noteLine + $"No matches found for \"{query}\" in '{dirPath}' (filter: {filter}; {files.Count} file(s) searched)." +
+                       skippedNote + (noMatchHint != null ? "\n" + noMatchHint : string.Empty);
 
             string header = $"Found {totalHits} match(es) in {totalFiles} file(s) for \"{query}\" (filter: {filter})" +
                              (truncatedGlobally ? $" — stopped early at max_total_matches={maxTotal}" : "") + ":\n\n";
 
-            return header + sb.ToString();
+            return noteLine + header + sb.ToString() + skippedNote;
         }
 
         // ── Single-file mode (path points to a file, not a directory) ──────────────

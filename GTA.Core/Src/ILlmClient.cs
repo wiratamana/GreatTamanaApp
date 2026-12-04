@@ -62,6 +62,21 @@ namespace GTA.Core
             IAgentLogger      logger,
             CancellationToken ct = default)
             => Task.FromResult<TokenUsage?>(null);
+        /// <summary>
+        /// Like <see cref="KeepCacheWarmAsync"/>, but sent WHILE a model call of <paramref name="messages"/> is still running
+        /// (a long thinking phase can be longer than the 5-minute cache lifetime). <paramref name="messages"/> is the EXACT
+        /// history of the running call: it ENDS WITH A USER message and nothing is dropped. The ping has the same cache key as
+        /// the running call, so it restarts the timer of the entry that call wrote. Default: not supported (returns null).
+        /// </summary>
+        Task<TokenUsage?> KeepCacheWarmDuringCallAsync(
+            JsonArray         messages,
+            JsonArray         tools,
+            string            systemPrompt,
+            string            thinking,
+            string            effort,
+            IAgentLogger      logger,
+            CancellationToken ct = default)
+            => Task.FromResult<TokenUsage?>(null);
 
         /// <summary>
         /// True when this client can make a 1-HOUR cache entry with a keep-alive ping (used while Claude waits for Gemini,

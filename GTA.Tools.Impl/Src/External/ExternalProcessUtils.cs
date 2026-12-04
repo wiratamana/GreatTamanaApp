@@ -1,4 +1,4 @@
-﻿#if !CO_WORKER_USE
+#if !CO_WORKER_USE
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -72,10 +72,22 @@ namespace GTA.Tools.Impl.External
         }
 
         /// <summary>
-        /// Core runner: 'cmd.exe /d /q /c chcp 65001&gt;nul &amp;&amp; &lt;command&gt;' with stdout/stderr redirected
-        /// to temp files. The files are tailed while the command runs and every new line is sent to
-        /// <paramref name="onProgress"/> (stderr lines get the "[stderr] " prefix). On timeout the whole
-        /// process tree is killed. Throws if the process cannot be started.
+        /// Core runner. stdout/stderr go to temp files. The files are tailed while the command runs and every new line is
+        /// sent to <paramref name="onProgress"/> (stderr lines get the "[stderr] " prefix). On timeout the whole process tree
+        /// is killed. Throws if the process cannot be started.
+        ///
+        /// HOW THE COMMAND IS LAUNCHED (important): the redirect "> out 2> err" must cover the WHOLE command. The old line
+        ///     cmd /c chcp 65001>nul &amp;&amp; &lt;command&gt; > out 2> err
+        /// redirected only the LAST command of a chain, so "echo AAA &amp;&amp; echo BBB" printed only BBB (AAA went to the
+        /// hidden console and was lost). Wrapping in ( ) is not safe either (an unbalanced ")" in the command breaks it).
+        /// So the command travels in an ENVIRONMENT VARIABLE and runs in a nested cmd, which is the single command that
+        /// gets the redirect:
+        ///     cmd /d /q /v:on /c chcp 65001>nul &amp;&amp; cmd /d /s /q /c "!GTA_RUN_CMD!" > "!GTA_RUN_OUT!" 2> "!GTA_RUN_ERR!"
+        /// - "!VAR!" is delayed expansion: the text is put in AFTER the line was parsed, so the outer cmd never interprets
+        ///   the user's &amp; | &lt; &gt; ( ) ^ " (no quote-parity problems, no escaping).
+        /// - "cmd /s /c "..."" strips exactly the outer quote pair, so the command behaves as if typed at a prompt
+        ///   (a command that starts or ends with a quote works).
+        /// - the paths also travel in variables, so a "!" or "%" in the temp path cannot break the line.
         /// </summary>
         public static CapturedCmdResult RunCmdCaptured(
             string command,
@@ -86,17 +98,17 @@ namespace GTA.Tools.Impl.External
             Action<string>? onProgress = null,
             bool useProxy = true)
         {
-            string fullCmd = $"/d /q /c chcp 65001>nul && {command}";
-
             string safePrefix = string.Concat(tempPrefix.Select(c => char.IsLetterOrDigit(c) ? c : '_'));
             string tempOut = Path.Combine(Path.GetTempPath(), $"{safePrefix}_out_{Guid.NewGuid():N}.txt");
             string tempErr = Path.Combine(Path.GetTempPath(), $"{safePrefix}_err_{Guid.NewGuid():N}.txt");
 
             try
             {
-                string redirectedCmd = $"{fullCmd} > \"{tempOut}\" 2> \"{tempErr}\"";
+                const string launchArgs =
+                    "/d /q /v:on /c chcp 65001>nul && " +
+                    "cmd /d /s /q /c \"!GTA_RUN_CMD!\" > \"!GTA_RUN_OUT!\" 2> \"!GTA_RUN_ERR!\"";
 
-                var psi = new ProcessStartInfo("cmd.exe", redirectedCmd)
+                var psi = new ProcessStartInfo("cmd.exe", launchArgs)
                 {
                     RedirectStandardOutput = false,
                     RedirectStandardError  = false,
@@ -121,6 +133,11 @@ namespace GTA.Tools.Impl.External
                     foreach (var kv in extraEnvironmentVariables)
                         psi.EnvironmentVariables[kv.Key] = kv.Value;
                 }
+                // The command and the two output paths (see the summary above). Set LAST so a caller can not override them.
+                psi.EnvironmentVariables["GTA_RUN_CMD"] = command;
+                psi.EnvironmentVariables["GTA_RUN_OUT"] = tempOut;
+                psi.EnvironmentVariables["GTA_RUN_ERR"] = tempErr;
+
 
                 using Process proc = Process.Start(psi)!;
 

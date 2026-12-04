@@ -18,7 +18,8 @@ namespace GTA.Tools
                          "Line endings are handled automatically: multi-line 'old_text' / 'new_text' can be " +
                          "written with plain \\n and still match (and be written into) CRLF files; the file's " +
                          "own line ending style and encoding (BOM) are kept. " +
-                         "Returns the number of replacements made.")]
+                         "On success the result is only the string \"success\" (the replacement count is not reported). " +
+                         "If nothing matched, the result is 'No matches found …' and the file is not changed.")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the file to modify.",
@@ -168,17 +169,9 @@ namespace GTA.Tools
                 return $"Error: Unexpected error while writing '{path}': {ex.Message}";
             }
 
-            string scope = maxCount == 0 ? "all" : $"first {maxCount}";
-            string note = eol switch
-            {
-                "\r\n" => " Line endings: CRLF kept.",
-                "\r"   => " Line endings: CR kept.",
-                _      => string.Empty,
-            };
-            if (mixedEol)
-                note += " WARNING: the file had mixed line endings; all lines now use the most common style.";
-
-            return $"Replaced {replacements} occurrence(s) ({scope}) of \"{oldText}\" in '{path}'.{note}";
+            return SuccessWithNote(mixedEol
+                ? "WARNING: the file had mixed line endings; all lines now use the most common style."
+                : null);
         }
 
         /// <summary>

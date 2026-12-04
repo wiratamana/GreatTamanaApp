@@ -59,12 +59,6 @@ public static partial class ConversationPersistence
                 ["isPaused"]       = session.IsPaused,
                 ["turnInProgress"] = session.TurnInProgress,
             };
-            if (session.ScheduledAt.HasValue)
-            {
-                meta["scheduledAt"]     = session.ScheduledAt.Value.ToString("O");
-                meta["scheduledPrompt"] = session.ScheduledPrompt ?? string.Empty;
-                meta["scheduledAttachments"] = SerializeStringList(session.ScheduledAttachments);
-            }
             if (session.IsTask)
             {
                 meta["isTask"]     = true;
@@ -109,13 +103,6 @@ public static partial class ConversationPersistence
                     w.WriteBoolean("isPaused",       session.IsPaused);
                     w.WriteBoolean("turnInProgress", session.TurnInProgress);
 
-                    if (session.ScheduledAt.HasValue)
-                    {
-                        w.WriteString("scheduledAt",     session.ScheduledAt.Value.ToString("O"));
-                        w.WriteString("scheduledPrompt", session.ScheduledPrompt ?? string.Empty);
-                        w.WritePropertyName("scheduledAttachments");
-                        SerializeStringList(session.ScheduledAttachments).WriteTo(w);
-                    }
                     if (session.IsTask)
                     {
                         w.WriteBoolean("isTask",     true);
@@ -478,7 +465,7 @@ public static partial class ConversationPersistence
         w.WriteEndArray();
     }
 
-    // ── Serialize a plain string list (e.g. ChatSession.ScheduledAttachments) ─
+    // ── Serialize a plain string list (e.g. preloaded tool names) ─
 
     private static JsonArray SerializeStringList(IReadOnlyList<string> items)
     {
@@ -507,6 +494,8 @@ public static partial class ConversationPersistence
                 ["attachments"]        = SerializeStringList(u.Attachments),
                 ["preloadedToolNames"] = SerializeStringList(u.PreloadedToolNames),
                 ["effort"]             = TaskUnit.NormalizeEffort(u.Effort),
+                ["subAgentEffort"]     = TaskUnit.NormalizeEffort(u.SubAgentEffort, TaskUnit.DefaultSubAgentEffort),
+                ["workerEffort"]       = TaskUnit.NormalizeEffort(u.WorkerEffort, TaskUnit.DefaultWorkerEffort),
                 ["childSessionId"]     = u.ChildSessionId ?? string.Empty,
                 // "insert next" sub-task display number (see
                 // TaskUnit.SubTaskNumber) — 0 for a normal top-level step.

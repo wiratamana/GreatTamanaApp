@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -148,6 +148,65 @@ internal static class PartialJson
         }
         return false;
     }
+}
+
+/// <summary>
+/// Text helpers for the header / parameter rows of the search cards (search_in_dir, search_line).
+/// No brushes and no static state, so it is safe to call from any thread and from the replay header.
+/// </summary>
+internal static class SearchParamsText
+{
+    /// <summary>"C:\Users\me\proj\a\b\c\File.cs" → "~/proj/…/c/File.cs" (user folder shown as ~).</summary>
+    public static string ShortenPath(string path)
+    {
+        string p = path.Replace('\\', '/');
+        try
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).Replace('\\', '/');
+            if (!string.IsNullOrEmpty(home) && p.StartsWith(home, StringComparison.OrdinalIgnoreCase))
+                p = "~" + p[home.Length..];
+        }
+        catch { /* ignore — show the full path */ }
+
+        var segs = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segs.Length > 5)
+            return segs[0] + "/" + segs[1] + "/…/" + segs[^2] + "/" + segs[^1];
+        return string.Join("/", segs);
+    }
+
+    /// <summary>
+    /// One header line with everything the AI chose:  ~/…/Src/IO · “query” · filter: *.cs · regex · case-sensitive · top folder only
+    /// Parameters the AI left out are not shown (they use the tool default).
+    /// </summary>
+    public static string Header(Func<string, string?> get)
+    {
+        var parts = new List<string>();
+
+        string? path = get("path");
+        if (!string.IsNullOrEmpty(path)) parts.Add(ShortenPath(path));
+
+        string? q = get("content");
+        if (!string.IsNullOrEmpty(q))
+        {
+            q = OneLine(q);
+            parts.Add("\u201C" + (q.Length > 80 ? q[..80] + "…" : q) + "\u201D");
+        }
+
+        string? filter = get("filter");
+        if (!string.IsNullOrWhiteSpace(filter) && filter != "*") parts.Add("filter: " + OneLine(filter));
+
+        if (IsTrue(get("use_regex")))     parts.Add("regex");
+        if (IsTrue(get("match_case")))    parts.Add("case-sensitive");
+        if (IsFalse(get("recursive")))    parts.Add("top folder only");
+
+        return parts.Count == 0 ? "…" : string.Join("  ·  ", parts);
+    }
+
+    private static bool IsTrue(string? v)  => string.Equals(v?.Trim(), "true",  StringComparison.OrdinalIgnoreCase);
+    private static bool IsFalse(string? v) => string.Equals(v?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+
+    public static string OneLine(string s) =>
+        s.Replace("\r\n", " ⏎ ").Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ').Trim();
 }
 
 /// <summary>Very small, fast, regex based syntax colouring (One-Dark-like palette).</summary>

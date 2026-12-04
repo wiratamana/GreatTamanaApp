@@ -207,7 +207,7 @@ public partial class LlmChatWindow
         }
         else
         {
-            var row = BuildTokenUsageRow(usage, isFinal, rowCostUsd, isFinal ? runtime.CurrentTurnMessage : null);
+            var row = BuildTokenUsageRow(usage, isFinal, rowCostUsd, isFinal ? runtime.CurrentTurnMessage : null, isFinal ? session : null);
             if (runtime.CurrentTurnContentPanel != null)
                 runtime.CurrentTurnContentPanel.Children.Add(row);
             else
@@ -364,7 +364,7 @@ public partial class LlmChatWindow
             tb.Foreground = fg;
         }
         ToolTip.SetTip(note,
-            "Cache keep-alive: while a long tool runs, a tiny request is sent every few minutes. " +
+            "Cache keep-alive: while a long tool runs (or the model thinks for a long time), a tiny request is sent every few minutes. " +
             "It reads the cached history, so the 5-minute cache does not expire and the next round does not " +
             "have to write the whole history again.");
 
@@ -378,10 +378,40 @@ public partial class LlmChatWindow
     }
 
     /// <summary>
+    /// Adds up the assistant turns of a chat from the first one UP TO AND INCLUDING <paramref name="upTo"/> (every turn already
+    /// includes its own rounds, its Sub Agents and Workers, and every round before AND after a context_shrink of that turn).
+    /// "Up to" matters: when an old chat is reloaded, the row of turn 2 must not include turn 3. The turn that is just being
+    /// finished is included: its message already carries the final usage when this is called.
+    /// Returns the number of turns that had usage. Cost = sum of the turn costs that are known (an unpriced turn adds 0).
+    /// </summary>
+    internal static int SumChatUsage(ChatSession chat, ChatMessage upTo, out TokenUsage total, out double? totalCostUsd)
+    {
+        total        = default;
+        totalCostUsd = null;
+        int turns    = 0;
+        foreach (ChatMessage m in chat.Messages)
+        {
+            if (m.Role == "assistant" && m.Usage.HasValue)
+            {
+                total += m.Usage.Value;
+                turns++;
+                if (m.CostUsd.HasValue) totalCostUsd = (totalCostUsd ?? 0) + m.CostUsd.Value;
+            }
+            if (ReferenceEquals(m, upTo)) break;
+        }
+        return turns;
+    }
+
+    /// <summary>
     /// The chip row of the tokens. For the FINAL row ("Session total") of a finished turn a second line shows when the
     /// agentic loop started and how long it took in total (paused time is not counted). <paramref name="turn"/> may be null.
+    /// "Session total" is the total of THIS TURN (one prompt of the user, including all rounds before and after a context shrink).
+    /// When <paramref name="chat"/> is given and the chat has 2+ finished turns, a third line shows the "Chat total" of ALL turns:
+    /// a shrink happens in the middle of a long chat, and the cost of everything that built the big context before it
+    /// would otherwise be nowhere in the last row.
     /// </summary>
-    internal static Control BuildTokenUsageRow(TokenUsage usage, bool isFinal, double? costUsd, ChatMessage? turn = null)
+    internal static Control BuildTokenUsageRow(TokenUsage usage, bool isFinal, double? costUsd, ChatMessage? turn = null,
+                                               ChatSession? chat = null)
     {
         string label = isFinal ? "Session total" : "Tokens";
 
@@ -405,35 +435,70 @@ public partial class LlmChatWindow
         row.Children.Add(labelBlock);
         FillTokenChips(row, usage, costUsd);
 
-        double? totalSeconds = isFinal && turn != null ? TurnTotalSeconds(turn) : null;
-        if (totalSeconds == null) return row;
-
-        // Second line: when the whole agentic run started + how long it took.
-        var timeRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing     = 4,
-            Margin      = new Thickness(2, 3, 2, 0),
-        };
-        timeRow.Children.Add(new TextBlock
-        {
-            Text              = "⏱ Total time",
-            FontSize          = 10,
-            FontFamily        = new FontFamily("Consolas, Courier New, monospace"),
-            Foreground        = ColMuted,
-            Opacity           = 0.85,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin            = new Thickness(0, 0, 3, 0),
-        });
-        timeRow.Children.Add(MakeTokenChip("Started", FormatStamp(turn!.Timestamp),            Color.FromRgb(120, 195, 205)));
-        timeRow.Children.Add(MakeTokenChip("Took",    FormatDuration(totalSeconds.Value),      Color.FromRgb(185, 155, 240)));
-        double paused = TurnPausedSeconds(turn);
-        if (paused >= 1)
-            timeRow.Children.Add(MakeTokenChip("Pause", FormatDuration(paused) + " not counted", Color.FromRgb(150, 150, 170)));
-
         var both = new StackPanel { Orientation = Orientation.Vertical, Spacing = 0 };
         both.Children.Add(row);
-        both.Children.Add(timeRow);
+
+        double? totalSeconds = isFinal && turn != null ? TurnTotalSeconds(turn) : null;
+        if (totalSeconds != null)
+        {
+            // Second line: when the whole agentic run started + how long it took.
+            var timeRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing     = 4,
+                Margin      = new Thickness(2, 3, 2, 0),
+            };
+            timeRow.Children.Add(new TextBlock
+            {
+                Text              = "⏱ Total time",
+                FontSize          = 10,
+                FontFamily        = new FontFamily("Consolas, Courier New, monospace"),
+                Foreground        = ColMuted,
+                Opacity           = 0.85,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin            = new Thickness(0, 0, 3, 0),
+            });
+            timeRow.Children.Add(MakeTokenChip("Started", FormatStamp(turn!.Timestamp),            Color.FromRgb(120, 195, 205)));
+            timeRow.Children.Add(MakeTokenChip("Took",    FormatDuration(totalSeconds.Value),      Color.FromRgb(185, 155, 240)));
+            double paused = TurnPausedSeconds(turn);
+            if (paused >= 1)
+                timeRow.Children.Add(MakeTokenChip("Pause", FormatDuration(paused) + " not counted", Color.FromRgb(150, 150, 170)));
+            both.Children.Add(timeRow);
+        }
+
+        // Third line: the whole chat (all turns). Only when it differs from the row above (2+ turns).
+        if (isFinal && chat != null && turn != null)
+        {
+            int chatTurns = SumChatUsage(chat, turn, out TokenUsage chatUsage, out double? chatCost);
+            if (chatTurns >= 2)
+            {
+                var chatRow = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing     = 4,
+                    Margin      = new Thickness(2, 3, 2, 0),
+                };
+                chatRow.Children.Add(new TextBlock
+                {
+                    Text              = $"🧾 Chat total ({chatTurns} turns)",
+                    FontSize          = 10,
+                    FontFamily        = new FontFamily("Consolas, Courier New, monospace"),
+                    Foreground        = ColMuted,
+                    Opacity           = 0.85,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin            = new Thickness(0, 0, 3, 0),
+                });
+                FillTokenChips(chatRow, chatUsage, chatCost);
+                both.Children.Add(chatRow);
+            }
+        }
+
+        // Nothing but the first line: return it as it was (no extra wrapper panel). The row must lose its parent first.
+        if (both.Children.Count == 1)
+        {
+            both.Children.Clear();
+            return row;
+        }
         return both;
     }
 

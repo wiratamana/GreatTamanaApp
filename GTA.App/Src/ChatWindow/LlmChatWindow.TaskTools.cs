@@ -185,6 +185,8 @@ public partial class LlmChatWindow
                 Attachments        = new List<string>(targetUnit.Attachments),
                 PreloadedToolNames = new List<string>(targetUnit.PreloadedToolNames),
                 Effort             = targetUnit.Effort,
+                SubAgentEffort     = targetUnit.SubAgentEffort,
+                WorkerEffort       = targetUnit.WorkerEffort,
                 RestartLabelIndex  = targetIndex,
             };
             InsertRestartReplacementUnit(parentTask, replacement, insertIndex);

@@ -422,8 +422,7 @@ namespace GTA.Tools
 
             string accepted = declared.Count == 0 ? "(none)" : string.Join(", ", declared);
             return $"Error: unknown parameter(s) for '{toolName}': {string.Join(", ", unknown.Select(u => $"'{u}'"))}. " +
-                   $"The tool was NOT run. Accepted parameter(s): {accepted}. " +
-                   "Check the tool description - for example, start/length belong to read_line, not read_file.";
+                   "Check the tool description for the exact parameter names.";
         }
 
         // ── Smart input coercion ──────────────────────────────────────────────────

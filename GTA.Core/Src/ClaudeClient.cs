@@ -62,6 +62,17 @@ namespace GTA.Core
             => AzureApiClient.KeepCacheWarmAsync(messages, tools, systemPrompt, thinking, effort, logger, ct, model: _model);
 
         /// <inheritdoc/>
+        public Task<TokenUsage?> KeepCacheWarmDuringCallAsync(
+            JsonArray         messages,
+            JsonArray         tools,
+            string            systemPrompt,
+            string            thinking,
+            string            effort,
+            IAgentLogger      logger,
+            CancellationToken ct = default)
+            => AzureApiClient.KeepCacheWarmAsync(messages, tools, systemPrompt, thinking, effort, logger, ct, model: _model, duringCall: true);
+
+        /// <inheritdoc/>
         public bool SupportsOneHourCacheKeepAlive => !AzureApiClient.KeepAliveDisabled && !AzureApiClient.OneHourTtlRejected;
 
         /// <inheritdoc/>

@@ -20,6 +20,19 @@ namespace GTA.Core
         public const string WORKER_MODEL = "claude-haiku-5-5";
 
         /// <summary>
+        /// Thinking effort of a Worker that runs on <see cref="WORKER_MODEL"/>. The chat's own effort (often "high" / "xhigh") made a
+        /// Haiku Worker think for 128,000 tokens (8+ minutes) about ONE detail, hit max_tokens, and deliver nothing.
+        /// A Worker does grunt work from a complete brief, so it does not need deep thinking. Must be a value of VALID_EFFORT.
+        /// </summary>
+        public const string WORKER_EFFORT = "medium";
+
+        /// <summary>
+        /// How often a Sub Agent / Worker may be asked again after one reply that was cut by max_tokens with NO usable text
+        /// (all tokens went into thinking). Each retry tells the agent to stop thinking long and act, and turns thinking OFF for that call.
+        /// </summary>
+        public const int SUB_AGENT_MAX_TRUNCATION_RETRIES = 2;
+
+        /// <summary>
         /// Prompt-cache lifetime for the Claude (Azure) calls. Init key 'cache_ttl': "5m" (DEFAULT) or "1h".
         /// "1h" makes EVERY cache write cost more (see CacheWrite1h in model_pricing.ini), so it is OFF by default.
         /// Long tool runs (cmake, tests, long CLI) are covered by the cache keep-alive instead (see CACHE_KEEPALIVE).

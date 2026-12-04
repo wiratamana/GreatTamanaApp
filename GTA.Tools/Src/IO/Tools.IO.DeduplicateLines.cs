@@ -71,9 +71,7 @@ namespace GTA.Tools
             err = ToolsIOHelpers.WriteLines(path, result, hadTrailingNewline);
             if (err != null) return err;
 
-            string mode = adjacent ? "adjacent" : "global";
-            return $"Removed {removed} duplicate line(s) ({mode} mode). " +
-                   $"File now has {result.Count} line(s) (was {originalCount}).";
+            return SuccessResult;
         }
     }
 }

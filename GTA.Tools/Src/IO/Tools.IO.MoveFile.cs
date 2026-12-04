@@ -49,7 +49,7 @@ namespace GTA.Tools
                     Directory.CreateDirectory(dir);
 
                 File.Move(src, dest, overwrite);
-                return $"Moved '{src}' → '{dest}'.";
+                return SuccessResult;
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while moving '{src}' to '{dest}'."; }
             catch (IOException ex)              { return $"Error: IO error while moving: {ex.Message}"; }

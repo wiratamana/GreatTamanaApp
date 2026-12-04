@@ -192,7 +192,6 @@ public partial class LlmChatWindow
         for (int i = session.ConversationHistory.Count - 1; i >= 0; i--)
             session.ConversationHistory.RemoveAt(i);
 
-        session.Runtime.ScheduledCountdownLabel     = null;
         session.Runtime.TaskScheduledCountdownLabel = null;
         session.Runtime.TaskStepBadges              = null;
         session.Runtime.TaskStepRows                = null;
@@ -207,7 +206,7 @@ public partial class LlmChatWindow
     /// <summary>
     /// Frees every chat that is loaded but NOT needed right now: not on screen, no turn running, not part of a
     /// running Task, nobody waiting on it. Chats that finished in the background (Sub Agent sessions, Task steps,
-    /// scheduled prompts) used to stay fully loaded — with all their widgets — until somebody opened and left them.
+    /// scheduled tasks) used to stay fully loaded — with all their widgets — until somebody opened and left them.
     /// <paramref name="idleFor"/>: a chat that was changed more recently than this is left alone for now.
     /// Everything freed is already saved, and is read back from disk when the chat is opened again.
     /// </summary>
@@ -236,7 +235,7 @@ public partial class LlmChatWindow
             if (s.Runtime.ActiveSubAgentCount > 0)     continue;
             if (s.Runtime.OpenAskQuestionsWindow != null) continue;
             if (s.Runtime.PendingInjectionCount > 0)   continue;
-            if (s.ScheduledAt.HasValue || s.TaskScheduledAt.HasValue) continue; // waiting to fire
+            if (s.TaskScheduledAt.HasValue)            continue; // waiting to fire
             if (now - s.LastModifiedAt < grace)        continue;
 
             UnloadSessionIfIdle(s);

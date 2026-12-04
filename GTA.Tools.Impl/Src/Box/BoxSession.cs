@@ -72,7 +72,7 @@ namespace GTA.Tools.Impl.Box
                     client.ClearSessionCache();
                 }
 
-                AccountCredential cred = CredentialManager.Load(AccountKind.PrimaryAccount);
+                AccountCredential cred = CredentialManager.Load(AccountKind.Box);
                 client.LoginAsync(cred.Id, cred.Password, forceFresh: forceRelogin).ConfigureAwait(false).GetAwaiter().GetResult();
                 return client;
             }

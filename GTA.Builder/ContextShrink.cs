@@ -11,7 +11,7 @@ namespace GTA.Builder
     /// CONTEXT SHRINK — how a very long agent run gets its history small again. Works for the main chat, Sub Agents and Workers.
     ///
     /// The flow (all of it is driven by <see cref="AgenticLoop"/>):
-    ///   1. A model call has a prompt of 500,000 tokens or more (AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS) for the first time.
+    ///   1. A model call has a prompt of 500,000 tokens or more (FeatureFlags.ContextShrinkThresholdTokens) for the first time.
     ///      The NEXT round starts with a system notice (<see cref="BuildSuggestion"/>) that is appended to the last user
     ///      message: it suggests the tool "context_shrink".
     ///   2. The agent calls context_shrink ALONE, with one parameter: 'handover' (a brief it writes itself).
@@ -137,7 +137,7 @@ namespace GTA.Builder
                 if (m["content"] is JsonValue v)
                 {
                     if (v.TryGetValue(out string? s) && s != null && s.StartsWith(ShrinkHeader, StringComparison.Ordinal))
-                        return AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;
+                        return FeatureFlags.ContextShrinkThresholdTokens;
                     continue;
                 }
 
@@ -151,18 +151,18 @@ namespace GTA.Builder
                     if (t == null) continue;
 
                     if (t.StartsWith(ShrinkHeader, StringComparison.Ordinal))
-                        return AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;
+                        return FeatureFlags.ContextShrinkThresholdTokens;
 
                     if (t.StartsWith(SuggestionHeader, StringComparison.Ordinal))
                     {
                         Match mm = SizeMarker.Match(t);
                         if (mm.Success && int.TryParse(mm.Groups[1].Value, out int size))
                             return size + AppConfig.CONTEXT_SHRINK_RESUGGEST_STEP;
-                        return AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS + AppConfig.CONTEXT_SHRINK_RESUGGEST_STEP;
+                        return FeatureFlags.ContextShrinkThresholdTokens + AppConfig.CONTEXT_SHRINK_RESUGGEST_STEP;
                     }
                 }
             }
-            return AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;
+            return FeatureFlags.ContextShrinkThresholdTokens;
         }
 
         /// <summary>Adds text as a new block to the LAST user message (the same way a 💉 injection is added). No-op when the last message is not a user message.</summary>

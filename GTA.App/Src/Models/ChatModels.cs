@@ -203,11 +203,32 @@ public class TaskUnit
     /// </summary>
     public string Effort { get; set; } = DefaultEffort;
 
+    /// <summary>Default effort of the Sub Agents a Prompt step dispatches.</summary>
+    public const string DefaultSubAgentEffort = "high";
+
+    /// <summary>Default effort of the Workers a Prompt step's Sub Agents dispatch.</summary>
+    public const string DefaultWorkerEffort = "medium";
+
+    /// <summary>
+    /// Effort of the Sub Agents dispatched while THIS step runs — only meaningful for Kind == Prompt.
+    /// Claude models ONLY (see <see cref="Effort"/>).
+    /// </summary>
+    public string SubAgentEffort { get; set; } = DefaultSubAgentEffort;
+
+    /// <summary>
+    /// Effort of the Workers dispatched while THIS step runs — only meaningful for Kind == Prompt.
+    /// Claude models ONLY (see <see cref="Effort"/>).
+    /// </summary>
+    public string WorkerEffort { get; set; } = DefaultWorkerEffort;
+
     /// <summary>Returns a valid effort level (lower-case); anything unknown or empty becomes <see cref="DefaultEffort"/>.</summary>
-    public static string NormalizeEffort(string? value)
+    public static string NormalizeEffort(string? value) => NormalizeEffort(value, DefaultEffort);
+
+    /// <summary>Returns a valid effort level (lower-case); anything unknown or empty becomes <paramref name="fallback"/>.</summary>
+    public static string NormalizeEffort(string? value, string fallback)
     {
         string v = (value ?? string.Empty).Trim().ToLowerInvariant();
-        return Array.IndexOf(EffortLevels, v) >= 0 ? v : DefaultEffort;
+        return Array.IndexOf(EffortLevels, v) >= 0 ? v : fallback;
     }
 
     public string? ChildSessionId { get; set; } = null;
@@ -284,14 +305,6 @@ public class ChatSession
 
     /// <summary>Total display message count (used by sidebar before full load).</summary>
     public int                MessageCount        { get; set; }   = 0;
-
-    /// <summary>Non-null while this session is a SCHEDULED prompt still waiting to fire.</summary>
-    public DateTimeOffset?    ScheduledAt         { get; set; }   = null;
-
-    /// <summary>The exact prompt text that will be sent automatically once ScheduledAt is reached (or immediately via "Start Now").</summary>
-    public string?            ScheduledPrompt     { get; set; }   = null;
-
-    public List<string>       ScheduledAttachments { get; set; } = new();
 
     public DateTimeOffset?    TaskScheduledAt { get; set; } = null;
 

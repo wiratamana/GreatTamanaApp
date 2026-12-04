@@ -57,22 +57,6 @@ public partial class LlmChatWindow
         DockPanel.SetDock(newChatBtn, Dock.Top);
         sidebar.Children.Add(newChatBtn);
 
-        var schedulerBtn = new Button
-        {
-            Content                    = "⏰  Scheduler",
-            HorizontalAlignment        = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            FontSize                   = 13,
-            FontWeight                 = FontWeight.SemiBold,
-            Padding                    = new Thickness(0, 10, 0, 10),
-            Margin                     = new Thickness(12, 0, 12, 12),
-        };
-        UiTheme.StyleButton(schedulerBtn, ColScheduledBadgeBg, Brushes.White);
-        ToolTip.SetTip(schedulerBtn, "Schedule a prompt to run automatically at a future date/time");
-        schedulerBtn.Click += (_, _) => OpenSchedulerWindow();
-        DockPanel.SetDock(schedulerBtn, Dock.Top);
-        sidebar.Children.Add(schedulerBtn);
-
         var taskBtn = new Button
         {
             Content                    = "📋  Task",
@@ -101,45 +85,12 @@ public partial class LlmChatWindow
         };
         UiTheme.StyleButton(settingsBtn, BgAiBubble, ColText,
             hoverBackground: BgHoverItem, pressedBackground: BgActiveItem, borderBrush: ColDivider);
-        ToolTip.SetTip(settingsBtn, "Enter or change your Jira / primary account / mail account credentials (stored encrypted)");
+        ToolTip.SetTip(settingsBtn, "Enter or change the login of each service: Jira, SMC, Outlook, Teams, IBM Cloud, Box (stored encrypted)");
         settingsBtn.Click += async (_, _) => await OpenSettingsWindowAsync();
         DockPanel.SetDock(settingsBtn, Dock.Top);
         sidebar.Children.Add(settingsBtn);
 #endif
 
-
-#if !CO_WORKER_USE // Issue Watcher (git + path_issue_watcher_repo): removed in the co-worker build
-        var issueWatcherBtn = new Button
-        {
-            Content                    = "▶  Start Issue Watcher",
-            HorizontalAlignment        = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            FontSize                   = 13,
-            FontWeight                 = FontWeight.SemiBold,
-            Padding                    = new Thickness(0, 10, 0, 10),
-            Margin                     = new Thickness(12, 0, 12, 4),
-        };
-        UiTheme.StyleButton(issueWatcherBtn, ColDoneBadgeBg, Brushes.White);
-        ToolTip.SetTip(issueWatcherBtn,
-            $"Poll open GitHub issues in '{IssueWatcherRepoPath}' every minute and auto-dispatch " +
-            "a Task for any issue with new activity (new comments/edits)");
-        issueWatcherBtn.Click += (_, _) => ToggleIssueWatcher();
-        _issueWatcherButton = issueWatcherBtn;
-        DockPanel.SetDock(issueWatcherBtn, Dock.Top);
-        sidebar.Children.Add(issueWatcherBtn);
-
-        var issueWatcherStatus = new TextBlock
-        {
-            Text         = "Stopped.",
-            FontSize     = 10,
-            Foreground   = ColMuted,
-            TextWrapping = TextWrapping.Wrap,
-            Margin       = new Thickness(16, 0, 16, 12),
-        };
-        _issueWatcherStatusLabel = issueWatcherStatus;
-        DockPanel.SetDock(issueWatcherStatus, Dock.Top);
-        sidebar.Children.Add(issueWatcherStatus);
-#endif // !CO_WORKER_USE (Issue Watcher UI)
 
         var sectionLabel = new TextBlock
         {
