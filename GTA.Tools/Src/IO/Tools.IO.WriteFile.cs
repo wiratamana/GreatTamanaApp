@@ -16,7 +16,7 @@ namespace GTA.Tools
                          "Overwrites the file if it already exists. Writes plain UTF-8 WITHOUT a " +
                          "byte-order-mark (BOM) by default, matching standard behavior for source-code/" +
                          "text files (C++, GLSL, JSON, etc. universally expect no BOM) — pass 'add_bom' " +
-                         "= true to explicitly opt into a leading BOM instead. " +
+                         "= true to explicitly opt into a leading BOM instead. Line endings are always saved as LF (\\n); CRLF in 'content' is converted to LF. " +
                          "On success the result is only the string \"success\".")]
         [Parameter(index: 0, name: "path",
             type: "string",

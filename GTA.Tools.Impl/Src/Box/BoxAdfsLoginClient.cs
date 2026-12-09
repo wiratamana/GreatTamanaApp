@@ -156,7 +156,7 @@ public sealed partial class BoxAdfsLoginClient : IDisposable
         throw new InvalidOperationException($"Too many redirects (> {maxHops}) starting from {url}.");
     }
 
-    private async Task<string> GetFederationRedirectUrlAsync(string email, string sFT, string sCtx, string apiCanary, string correlationId, string authorizeLikeUrl)
+    private async Task<(string? FederationUrl, string? FlowToken)> GetFederationRedirectUrlAsync(string email, string sFT, string sCtx, string apiCanary, string correlationId, string authorizeLikeUrl)
     {
         var gctBody = new
         {
@@ -191,11 +191,15 @@ public sealed partial class BoxAdfsLoginClient : IDisposable
         if (!resp.IsSuccessStatusCode)
             throw new InvalidOperationException($"GetCredentialType failed (status {(int)resp.StatusCode}). Body: {body}");
         using var doc = JsonDocument.Parse(body);
-        if (!doc.RootElement.TryGetProperty("Credentials", out var credsEl) ||
-            !credsEl.TryGetProperty("FederationRedirectUrl", out var fedUrlEl) ||
-            fedUrlEl.GetString() is not string url)
-            throw new InvalidOperationException("This account is NOT federated to an on-prem ADFS (no FederationRedirectUrl). Body: " + body);
-        return url;
+        string? newFlowToken = doc.RootElement.TryGetProperty("FlowToken", out var ftEl) && ftEl.ValueKind == JsonValueKind.String ? ftEl.GetString() : null;
+        if (doc.RootElement.TryGetProperty("Credentials", out var credsEl) &&
+            credsEl.TryGetProperty("FederationRedirectUrl", out var fedUrlEl) &&
+            fedUrlEl.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(fedUrlEl.GetString()))
+            return (fedUrlEl.GetString(), newFlowToken);
+
+        // Not federated (cloud-managed account, e.g. password hash sync): the caller uses the plain AAD password login instead.
+        Log("    (GetCredentialType returned no FederationRedirectUrl -> cloud-managed account, using the AAD password login)");
+        return (null, newFlowToken);
     }
 
     private async Task<string> DoAdfsLoginAndResolveSamlAsync(string email, string password, string federationRedirectUrl, string entrySamlUrl)
@@ -340,12 +344,145 @@ public sealed partial class BoxAdfsLoginClient : IDisposable
 
             string apiCanary = RequireProp(cfg, "apiCanary", "$Config on credential page");
             string correlationId = cfg.TryGetProperty("correlationId", out var cid) ? (cid.GetString() ?? Guid.NewGuid().ToString()) : Guid.NewGuid().ToString();
-            string fedUrl = await GetFederationRedirectUrlAsync(email, sFTEl.GetString()!, sCtxEl.GetString()!, apiCanary, correlationId, url);
-            return await DoAdfsLoginAndResolveSamlAsync(email, password, fedUrl, entrySamlUrl);
+            var (fedUrl, gctFlowToken) = await GetFederationRedirectUrlAsync(email, sFTEl.GetString()!, sCtxEl.GetString()!, apiCanary, correlationId, url);
+            if (!string.IsNullOrEmpty(fedUrl))
+                return await DoAdfsLoginAndResolveSamlAsync(email, password, fedUrl, entrySamlUrl);
+            return await DoManagedLoginAndResolveSamlAsync(email, password, cfg, gctFlowToken ?? sFTEl.GetString()!, url);
         }
 
         throw new InvalidOperationException("Unrecognized $Config shape during AAD resolution (no urlPost, no sFT+sCtx).");
     }
+    private static string? CfgStr(JsonElement cfg, string name) =>
+        cfg.ValueKind == JsonValueKind.Object && cfg.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>
+    /// Plain Azure AD password login for a CLOUD-MANAGED (non-federated) account. Added because the tenant answers
+    /// GetCredentialType without a FederationRedirectUrl (DomainType 3 = managed), so the ADFS path cannot be used.
+    /// Browser flow: POST {tenant}/login (login + passwd + sFT/ctx/canary) -> optional KMSI POST -> page with SAMLResponse.
+    /// MFA / password errors are NOT worked around: they stop with a clear message.
+    /// </summary>
+    private async Task<string> DoManagedLoginAndResolveSamlAsync(string email, string password, JsonElement pageCfg, string flowToken, string pageUrl)
+    {
+        Log("    (Cloud-managed account detected -- performing AAD username+password login...)");
+
+        string postUrl = CfgStr(pageCfg, "urlPostAad") ?? CfgStr(pageCfg, "urlPost")
+            ?? throw new InvalidOperationException("AAD credential page has no urlPost / urlPostAad.");
+        postUrl = ResolveUrl(pageUrl, postUrl);
+        string ctx       = CfgStr(pageCfg, "sCtx") ?? "";
+        string canary    = CfgStr(pageCfg, "canary") ?? "";
+        string sessionId = CfgStr(pageCfg, "sessionId") ?? "";
+
+        var fields = new Dictionary<string, string>
+        {
+            ["i13"] = "0",
+            ["login"] = email,
+            ["loginfmt"] = email,
+            ["type"] = "11",
+            ["LoginOptions"] = "3",
+            ["lrt"] = "",
+            ["lrtPartition"] = "",
+            ["hisRegion"] = "",
+            ["hisScaleUnit"] = "",
+            ["passwd"] = password,
+            ["ps"] = "2",
+            ["psRNGCDefaultType"] = "",
+            ["psRNGCEntropy"] = "",
+            ["psRNGCSLK"] = "",
+            ["canary"] = canary,
+            ["ctx"] = ctx,
+            ["hpgrequestid"] = sessionId,
+            ["flowToken"] = flowToken,
+            ["PPSX"] = "",
+            ["NewUser"] = "1",
+            ["FoundMSAs"] = "",
+            ["fspost"] = "0",
+            ["i21"] = "0",
+            ["CookieDisclosure"] = "0",
+            ["IsFidoSupported"] = "1",
+            ["isSignupPost"] = "0",
+            ["DfpArtifact"] = "",
+            ["i19"] = "4000",
+        };
+
+        string currentUrl = postUrl;
+        string referer = pageUrl;
+        for (int step = 0; step < 6; step++)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, currentUrl) { Content = new FormUrlEncodedContent(fields) };
+            req.Headers.Referrer = new Uri(referer);
+            req.Headers.Add("Origin", "https://login.microsoftonline.com");
+            var resp = await _http.SendAsync(req);
+
+            if (resp.StatusCode is HttpStatusCode.Found or HttpStatusCode.Redirect or HttpStatusCode.Moved or HttpStatusCode.MovedPermanently)
+            {
+                string? loc = resp.Headers.Location?.ToString();
+                if (string.IsNullOrEmpty(loc)) throw new InvalidOperationException("AAD login POST returned a redirect without Location.");
+                Log($"    (AAD login POST step {step}: redirect -> {loc[..Math.Min(90, loc.Length)]}...)");
+                return await ResolveAadPageToSamlResponseAsync(ResolveUrl(currentUrl, loc), pageUrl, isFollowUpGet: true);
+            }
+
+            string body = await resp.Content.ReadAsStringAsync();
+            Dump($"managed_login_step{step}.html", body);
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"AAD login POST step {step} failed (status {(int)resp.StatusCode}). Snippet: {body[..Math.Min(300, body.Length)]}");
+
+            if (ContainsSamlResponse(body))
+            {
+                Log($"    (AAD login POST step {step}: SAMLResponse received)");
+                return body;
+            }
+
+            if (!TryExtractConfigJson(body, out string cfgJson))
+                throw new InvalidOperationException($"AAD login POST step {step}: page has neither SAMLResponse nor $Config. Snippet: {body[..Math.Min(400, body.Length)]}");
+
+            using var doc = JsonDocument.Parse(cfgJson);
+            var cfg = doc.RootElement;
+            string pgid = CfgStr(cfg, "pgid") ?? "";
+            string errCode = CfgStr(cfg, "sErrorCode") ?? "";
+            string errText = CfgStr(cfg, "strServiceExceptionMessage") ?? CfgStr(cfg, "sErrTxt") ?? "";
+            Log($"    (AAD login POST step {step}: pgid={pgid} sErrorCode={errCode})");
+
+            string? nextUrl = CfgStr(cfg, "urlPost");
+            bool isKmsi = pgid == "KmsiInterrupt" || (nextUrl != null && nextUrl.EndsWith("/kmsi", StringComparison.OrdinalIgnoreCase));
+            if (isKmsi)
+            {
+                Log("    (Got \"Keep me signed in?\" -- answering No, login itself succeeded)");
+                currentUrl = ResolveUrl(currentUrl, nextUrl ?? "/kmsi");
+                referer = currentUrl;
+                fields = new Dictionary<string, string>
+                {
+                    ["LoginOptions"] = "3",
+                    ["type"] = "28",
+                    ["ctx"] = CfgStr(cfg, "sCtx") ?? ctx,
+                    ["hpgrequestid"] = CfgStr(cfg, "sessionId") ?? sessionId,
+                    ["flowToken"] = CfgStr(cfg, "sFT") ?? flowToken,
+                    ["canary"] = CfgStr(cfg, "canary") ?? canary,
+                    ["i19"] = "4000",
+                };
+                continue;
+            }
+
+            // Anything else = not a success. Give a clear reason (never print the password).
+            string reason = errCode switch
+            {
+                "50126" => "wrong username or password",
+                "50053" => "account is locked (too many wrong passwords)",
+                "50057" => "account is disabled",
+                "50055" => "password expired",
+                "50076" or "50079" or "50158" => "MFA is required (not supported by this client)",
+                _ => pgid switch
+                {
+                    "ConvergedTFA" or "ConvergedProofUpRedirect" => "MFA / proof-up page returned (not supported by this client)",
+                    _ => "unrecognized page"
+                }
+            };
+            throw new InvalidOperationException(
+                $"AAD password login failed at step {step}: {reason}. pgid={pgid}, sErrorCode={errCode}. {errText}");
+        }
+
+        throw new InvalidOperationException("AAD password login did not reach a SAMLResponse after 6 steps.");
+    }
+
 
     /// <summary>
     /// Box's login pages are now a React SPA. The server answers with an empty shell and puts everything in

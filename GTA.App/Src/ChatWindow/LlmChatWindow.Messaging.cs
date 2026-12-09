@@ -211,12 +211,10 @@ public partial class LlmChatWindow
         // Resolve the agent: explicit override → UI selection → registry default
         var agent = agentOverride ?? _selectedAgent ?? AgentRegistry.DefaultAgent;
 
-        string backendName = backendOverride ?? _selectedBackend;
-        ILlmClient llmClient = backendName.StartsWith("GPT", StringComparison.OrdinalIgnoreCase)
-            ? new GptTranslator()
-            : backendName.StartsWith("Gemini", StringComparison.OrdinalIgnoreCase)
-                ? new GeminiTranslator()
-                : new ClaudeClient();
+        // The Model drop-down (or a task / remote call) gives a display name; old saved names ("Claude") still resolve.
+        ModelOption modelOption = ModelCatalog.ResolveOrDefault(backendOverride ?? _selectedBackend);
+        string      backendName = modelOption.DisplayName;
+        ILlmClient  llmClient   = ModelCatalog.CreateClient(modelOption);
 
         runtime.CurrentTurnModelName   = llmClient.ModelName;
         runtime.CurrentTurnAgentName   = agent.Name;     // a resume after an app restart needs both
@@ -244,7 +242,11 @@ public partial class LlmChatWindow
             // so a step's effort value can never leak into another model (their effort scales are different).
             string effectiveEffort = (llmClient is ClaudeClient && !string.IsNullOrEmpty(runtime.TaskStepEffort))
                 ? TaskUnit.NormalizeEffort(runtime.TaskStepEffort)
+#if CO_WORKER_USE
                 : agent.Effort;
+#else
+                : _selectedEffort;   // the "Effort" drop-down in the header (Low / Medium / High / X-High)
+#endif
 
             var settings = new RunSettings(
                 Prompt:       userText,

@@ -143,6 +143,86 @@ public class DisplayRound
 
     /// <summary>Reason of the last failed ping of this round (null when none failed).</summary>
     public string?        KeepAliveLastError    { get; set; } = null;
+
+    // ── Prompt-cache break (NOT saved: recomputed from the usage numbers when the chat is loaded) ──
+
+    /// <summary>True when this round read clearly less from the cache than the previous round had put into it (the round number turns red).</summary>
+    public bool           CacheBroken           { get; set; } = false;
+
+    /// <summary>How many tokens this round SHOULD have read from the cache (what the previous round left in the cache). Only set when <see cref="CacheBroken"/> is true.</summary>
+    public int            CacheBrokenPrevPrompt { get; set; } = 0;
+
+    /// <summary>Extra hint for the hover popup: the most likely reason of the break (idle time, no pings, ...). Empty when unknown.</summary>
+    public string         CacheBrokenHint       { get; set; } = string.Empty;
+
+    /// <summary>A smaller cached prefix is not worth a warning (a miss on a small prompt costs almost nothing).</summary>
+    public const int      CacheBreakMinTokens   = 20_000;
+
+    /// <summary>Total prompt size of a round: uncached input + cache read + cache write.</summary>
+    public static int PromptTokensOf(TokenUsage u) => u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens;
+
+    /// <summary>Default lifetime of a prompt-cache entry without a touch (Claude 5 minutes; 1 hour when the 1h TTL was used).</summary>
+    private const double     CacheTtlSeconds       = 5 * 60;
+    private const double     CacheTtl1hSeconds     = 60 * 60;
+
+    /// <summary>
+    /// Sets <see cref="CacheBroken"/> of <paramref name="rounds"/>[index] from the usage of the round before it.
+    ///
+    /// WHAT THE PREVIOUS ROUND LEFT IN THE CACHE (= what this round should read):
+    ///  - Claude (explicit cache breakpoints): ONLY what the previous call read + wrote. Its plain "input" tokens (the newest
+    ///    messages after the last breakpoint, for example a big tool result) were billed at full price and are NOT in the cache yet.
+    ///    This round writes them. That is normal and NOT a break. (Example: round 2 In 44,381 / Read 20,180 / Write 278 =>
+    ///    round 3 must read 20,458, and writes the 44k.)
+    ///  - Gemini / GPT (automatic caching, no "write" number): the whole previous prompt can be cached, so expected = whole prompt.
+    ///
+    /// A break is when the read is clearly below that (90% for Claude, whose reads are exact; 50% for automatic caches, whose
+    /// hits are fuzzy). A round whose prompt is much SMALLER than the expected size (context shrink) is not a break.
+    /// </summary>
+    public static void UpdateCacheBreak(IList<DisplayRound> rounds, int index, string? modelName = null)
+    {
+        if (index < 0 || index >= rounds.Count) return;
+        DisplayRound cur = rounds[index];
+        cur.CacheBroken = false;
+        cur.CacheBrokenPrevPrompt = 0;
+        cur.CacheBrokenHint = string.Empty;
+        if (index == 0 || !cur.Usage.HasValue || !rounds[index - 1].Usage.HasValue) return;
+
+        DisplayRound prev = rounds[index - 1];
+        TokenUsage   pu   = prev.Usage!.Value;
+        TokenUsage   cu   = cur.Usage.Value;
+
+        // Explicit-breakpoint cache (Claude) = the model name says so, or any cache WRITE shows up (Gemini / GPT never report one).
+        bool explicitCache =
+            (modelName?.Contains("claude", StringComparison.OrdinalIgnoreCase) ?? false) ||
+            pu.CacheCreationInputTokens > 0 || cu.CacheCreationInputTokens > 0;
+
+        int expected  = explicitCache ? pu.CacheReadInputTokens + pu.CacheCreationInputTokens : PromptTokensOf(pu);
+        int curPrompt = PromptTokensOf(cu);
+        if (expected < CacheBreakMinTokens || curPrompt < expected / 2) return;
+
+        double threshold = explicitCache ? 0.90 : 0.50;
+        if (cu.CacheReadInputTokens >= expected * threshold) return;
+
+        cur.CacheBroken           = true;
+        cur.CacheBrokenPrevPrompt = expected;
+        cur.CacheBrokenHint       = BuildCacheBreakHint(prev, cur, pu);
+    }
+
+    /// <summary>Best guess WHY the cache was not read: expired (idle too long, no pings) or the prefix changed (history / tools / system prompt edited).</summary>
+    private static string BuildCacheBreakHint(DisplayRound prev, DisplayRound cur, TokenUsage pu)
+    {
+        // Idle time = from the end of the previous model call until this round started (tools ran in between).
+        double idle = (cur.Timestamp - prev.Timestamp).TotalSeconds - (prev.ElapsedSeconds ?? 0);
+        double ttl  = (pu.CacheTtl1h || pu.CacheCreation1hInputTokens > 0) ? CacheTtl1hSeconds : CacheTtlSeconds;
+
+        if (cur.Usage!.Value.CacheReadInputTokens == 0 && idle > ttl && prev.KeepAlivePings == 0)
+            return $"No keep-alive ping, and ~{idle / 60.0:0.#} min passed since the previous call. The cache lifetime is ~{ttl / 60.0:0} min, so it most likely expired.";
+        if (idle > ttl)
+            return $"~{idle / 60.0:0.#} min passed since the previous call (cache lifetime ~{ttl / 60.0:0} min). Keep-alive pings: {prev.KeepAlivePings}.";
+        if (idle >= 0)
+            return $"Only ~{idle:0}s passed since the previous call, so it did not expire. The start of the prompt probably changed (history edited, tool list or system prompt changed).";
+        return string.Empty;
+    }
 }
 
 /// <summary>Kind of a single unit inside a Task's ordered "prompt blueprint" — see TaskUnit / TaskUnits / LlmChatWindow.Task.cs / TaskBuilderWindow.</summary>

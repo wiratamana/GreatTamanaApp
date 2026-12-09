@@ -199,10 +199,17 @@ public partial class LlmChatWindow
             roundRecord.Usage          = usage;
             roundRecord.CostUsd        = rowCostUsd;
             roundRecord.ElapsedSeconds = runtime.CurrentRoundStopwatch?.Elapsed.TotalSeconds;
+
+            // Cache break (read clearly below what the previous round left in the cache): the round number turns red.
+            var turnRounds = runtime.CurrentTurnMessage?.Rounds;
+            if (turnRounds != null)
+                DisplayRound.UpdateCacheBreak(turnRounds, turnRounds.IndexOf(roundRecord), runtime.CurrentTurnModelName);
+
             if (runtime.CurrentRoundBadge != null)
             {
                 ToolTip.SetTip(runtime.CurrentRoundBadge, BuildRoundTooltip(roundRecord));
                 ApplyRoundTtlMark(runtime.CurrentRoundBadge, roundRecord);   // amber pill when 1h cache TTL was used
+                ApplyRoundCacheBreakMark(runtime.CurrentRoundBadge, roundRecord);   // red pill when the prompt cache broke
             }
         }
         else

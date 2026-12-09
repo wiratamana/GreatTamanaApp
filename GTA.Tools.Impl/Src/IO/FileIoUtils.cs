@@ -33,6 +33,12 @@ namespace GTA.Tools.Impl.IO
             return p;
         }
 
+        /// <summary>
+        /// Reads a text file into lines. A file that another process has OPEN (the app's own running log, an editor, a build) is
+        /// still readable: the file is opened with FileShare.ReadWrite | Delete (the old FileShare.Read refused every file that
+        /// somebody else had open for writing: "The process cannot access the file ... because it is being used by another process").
+        /// If it is still locked, the file is copied to a temp file, read from the copy, and the copy is deleted again.
+        /// </summary>
         public static string? ReadLines(string path, out List<string> lines, out bool hadTrailingNewline)
         {
             lines = new List<string>();
@@ -47,33 +53,98 @@ namespace GTA.Tools.Impl.IO
 
                 if (fi.Length > 0)
                 {
-                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    fs.Seek(-1, SeekOrigin.End);
-                    int lastByte = fs.ReadByte();
-                    hadTrailingNewline = (lastByte == '\n' || lastByte == '\r');
-                    fs.Seek(0, SeekOrigin.Begin);
-                    using var reader = new StreamReader(fs, Encoding.UTF8);
-                    string? line;
-                    while ((line = reader.ReadLine()) != null)
-                        lines.Add(line);
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    hadTrailingNewline = ReadAllLinesFromStream(fs, lines);
                 }
                 return null;
             }
             catch (UnauthorizedAccessException)  { return $"Error: Access denied — cannot read '{path}'."; }
-            catch (IOException ex)               { return $"Error: IO error while reading '{path}': {ex.Message}"; }
+            catch (IOException ex)
+            {
+                // Locked by another process: recovery = copy, read the copy, delete the copy.
+                lines = new List<string>();
+                if (TryReadViaTempCopy(path, lines, out hadTrailingNewline, out string? recoveryError))
+                    return null;
+                lines = new List<string>();
+                hadTrailingNewline = false;
+                return $"Error: IO error while reading '{path}': {ex.Message} (recovery by reading a temp copy also failed: {recoveryError})";
+            }
             catch (Exception ex)                 { return $"Error: Unexpected error while reading '{path}': {ex.Message}"; }
         }
 
+        /// <summary>Reads every line of the stream. Returns true when the last byte of the stream is a line break.</summary>
+        private static bool ReadAllLinesFromStream(FileStream fs, List<string> lines)
+        {
+            fs.Seek(-1, SeekOrigin.End);
+            int lastByte = fs.ReadByte();
+            bool trailing = lastByte == '\n' || lastByte == '\r';
+            fs.Seek(0, SeekOrigin.Begin);
+            using var reader = new StreamReader(fs, Encoding.UTF8);
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+                lines.Add(line);
+            return trailing;
+        }
+
+        /// <summary>
+        /// Recovery for a locked file: copy it to a temp file, read the temp file, delete the temp file (always, also on failure).
+        /// Never throws. <paramref name="error"/> says why it failed.
+        /// </summary>
+        private static bool TryReadViaTempCopy(string path, List<string> lines, out bool hadTrailingNewline, out string? error)
+        {
+            hadTrailingNewline = false;
+            error = null;
+            string tmp = Path.Combine(Path.GetTempPath(), "gta_read_" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                try
+                {
+                    File.Copy(path, tmp, overwrite: true);
+                }
+                catch (IOException)
+                {
+                    // File.Copy asks for a sharing mode that the other process may refuse. Copy the bytes by hand instead.
+                    using var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None);
+                    src.CopyTo(dst);
+                }
+
+                if (new FileInfo(tmp).Length > 0)
+                {
+                    using var fs = new FileStream(tmp, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    hadTrailingNewline = ReadAllLinesFromStream(fs, lines);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* temp folder cleanup is best effort */ }
+            }
+        }
+
+        /// <summary>Line ending used for every text file written by these tools: LF (\n), never CRLF.</summary>
+        public const string Eol = "\n";
+
+        /// <summary>Converts CRLF (\r\n) and lone CR (\r) to LF (\n).</summary>
+        public static string NormalizeToLf(string text)
+            => text.IndexOf('\r') < 0 ? text : text.Replace("\r\n", "\n").Replace("\r", "\n");
+
         public static string? WriteLines(string path, List<string> lines, bool hadTrailingNewline = true, bool addBom = false)
         {
-            string content = string.Join(Environment.NewLine, lines);
-            if (hadTrailingNewline) content += Environment.NewLine;
+            string content = string.Join(Eol, lines);
+            if (hadTrailingNewline) content += Eol;
             return WriteAllText(path, content, addBom);
         }
 
         public static string? WriteAllText(
             string path, string content, bool addBom = false, Action<long, long>? onProgress = null)
         {
+            content = NormalizeToLf(content);
             string tempPath = path + ".tmp_" + Guid.NewGuid().ToString("N");
             try
             {

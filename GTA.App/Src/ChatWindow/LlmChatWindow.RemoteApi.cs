@@ -55,13 +55,13 @@ public partial class LlmChatWindow
         throw ApiError(404, $"chat not found: '{id}'");
     }
 
-    /// <summary>Maps a short backend name ("claude", "gpt", "gemini") to the full name the window uses. null = the UI's choice.</summary>
+    /// <summary>Maps a model name (display name, model id, or short name like "claude", "gpt", "gemini", "haiku") to the display name the window uses. null = the UI's choice.</summary>
     private static string? ApiNormalizeBackend(string? backend)
     {
         if (string.IsNullOrWhiteSpace(backend)) return null;
-        string? full = BACKENDS.FirstOrDefault(b => b.StartsWith(backend.Trim(), StringComparison.OrdinalIgnoreCase));
-        return full ?? throw ApiError(400,
-            $"unknown backend '{backend}'. Use one of: {string.Join(", ", BACKENDS)}");
+        ModelOption? found = ModelCatalog.TryResolve(backend);
+        return found?.DisplayName ?? throw ApiError(400,
+            $"unknown model '{backend}'. Use one of: {string.Join(", ", BACKENDS)}");
     }
 
     private static AgentDefinition? ApiResolveAgent(string? agentName)
@@ -355,6 +355,7 @@ public partial class LlmChatWindow
     {
         ["backends"]       = ApiStringArray(BACKENDS),
         ["selectedBackend"] = _selectedBackend,
+        ["selectedEffort"]  = _selectedEffort,
         ["agents"]         = ApiStringArray(AgentRegistry.All.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase)),
         ["selectedAgent"]  = GetCurrentAgentName(),
         ["chatCount"]      = _sessions.Count,

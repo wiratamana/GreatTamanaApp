@@ -445,6 +445,12 @@ public static partial class ConversationPersistence
 
                     msg.Rounds.Add(round);
                 }
+
+                // Red round number: recomputed from the saved usage numbers (not saved itself).
+                // (msg.ModelName is read further down, so take the name straight from the saved object.)
+                string? roundsModelName = obj["modelName"]?.GetValue<string>();
+                for (int ri = 1; ri < msg.Rounds.Count; ri++)
+                    DisplayRound.UpdateCacheBreak(msg.Rounds, ri, roundsModelName);
             }
 
             var pauseArr = obj["pauseMarkers"]?.AsArray();

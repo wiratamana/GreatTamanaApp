@@ -125,11 +125,11 @@ public partial class LlmChatWindow
         var mainArea = new DockPanel { LastChildFill = true };
         mainArea.Background = BgMain;
 
-#if !CO_WORKER_USE // LLM provider selector: removed in the co-worker build
-        // ── Backend (LLM provider) ComboBox ───────────────────────────────────
+#if !CO_WORKER_USE // Model + Effort selectors: removed in the co-worker build
+        // ── Model ComboBox (list = GTA.Core.ModelCatalog) ─────────────────────
         _backendSelectorCombo = new ComboBox
         {
-            MinWidth          = 130,
+            MinWidth          = 150,
             FontSize          = 12,
             VerticalAlignment = VerticalAlignment.Center,
             Margin            = new Thickness(8, 0, 0, 0),
@@ -145,17 +145,50 @@ public partial class LlmChatWindow
             if (_backendSelectorCombo.SelectedItem is string name)
             {
                 _selectedBackend = name;
-                AppendLog($"[Backend] Switched to '{name}'");
+                AppendLog($"[Model] Switched to '{name}'");
             }
         };
 
         var backendLabel = new TextBlock
         {
-            Text              = "LLM:",
+            Text              = "Model:",
             FontSize          = 11,
             Foreground        = ColMuted,
             VerticalAlignment = VerticalAlignment.Center,
             Margin            = new Thickness(0, 0, 4, 0),
+        };
+
+        // ── Effort ComboBox (next to Model) ───────────────────────────────────
+        _effortSelectorCombo = new ComboBox
+        {
+            MinWidth          = 100,
+            FontSize          = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin            = new Thickness(0, 0, 0, 0),
+        };
+        UiTheme.StyleComboBox(_effortSelectorCombo, BgAiBubble, ColText,
+            hoverBackground: BgHoverItem, pressedBackground: BgActiveItem, borderBrush: ColDivider);
+        foreach (var level in EFFORT_LEVELS)
+            _effortSelectorCombo.Items.Add(level.Label);
+        _effortSelectorCombo.SelectedIndex = System.Array.FindIndex(EFFORT_LEVELS, l => l.Value == _selectedEffort);
+
+        _effortSelectorCombo.SelectionChanged += (_, _) =>
+        {
+            int i = _effortSelectorCombo.SelectedIndex;
+            if (i >= 0 && i < EFFORT_LEVELS.Length)
+            {
+                _selectedEffort = EFFORT_LEVELS[i].Value;
+                AppendLog($"[Effort] Switched to '{EFFORT_LEVELS[i].Label}'");
+            }
+        };
+
+        var effortLabel = new TextBlock
+        {
+            Text              = "Effort:",
+            FontSize          = 11,
+            Foreground        = ColMuted,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin            = new Thickness(12, 0, 4, 0),
         };
 
         var backendPanel = new StackPanel
@@ -167,7 +200,9 @@ public partial class LlmChatWindow
         };
         backendPanel.Children.Add(backendLabel);
         backendPanel.Children.Add(_backendSelectorCombo);
-#endif // !CO_WORKER_USE (LLM provider selector)
+        backendPanel.Children.Add(effortLabel);
+        backendPanel.Children.Add(_effortSelectorCombo);
+#endif // !CO_WORKER_USE (Model + Effort selectors)
 
         _injectButton = new Button
         {

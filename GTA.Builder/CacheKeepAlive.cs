@@ -101,7 +101,7 @@ namespace GTA.Builder
             // A Gemini wait can be longer than one hour, so there the loop runs anyway (in the 1h interval).
             bool enabled = AppConfig.CACHE_KEEPALIVE
                            && client.SupportsCacheKeepAlive
-                           && (!AppConfig.CACHE_TTL_1H || waitingForGemini);
+                           && (!client.UsesOneHourCacheTtl || waitingForGemini);
             if (enabled)
                 _ = Task.Run(() => ka.LoopAsync(ka._cts.Token));
 
@@ -134,11 +134,11 @@ namespace GTA.Builder
         {
             try
             {
-                int normalInterval = AppConfig.CACHE_KEEPALIVE_INTERVAL_SECONDS;
+                int normalInterval = _client.CacheKeepAliveIntervalSeconds;
                 int longInterval   = AppConfig.CACHE_1H_KEEPALIVE_INTERVAL_SECONDS;
 
                 // ── 1-hour mode (Claude waits for Gemini) ─────────────────────────
-                bool configIsOneHour = AppConfig.CACHE_TTL_1H;
+                bool configIsOneHour = _client.UsesOneHourCacheTtl;
                 // The chat itself already writes 1h entries (global setting): nothing to upgrade, just ping rarely.
                 bool oneHourMode = _waitingForGemini && configIsOneHour;
                 // Otherwise: the FIRST ping makes the 1h entry. Only when the client can do it and the user did not switch it off.

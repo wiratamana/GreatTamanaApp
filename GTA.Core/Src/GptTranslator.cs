@@ -24,12 +24,20 @@ namespace GTA.Core
 
         // ─────────────────────────────────────────────────────────────────────
 
+        private readonly string _model;
+
+        /// <param name="model">Model / deployment name sent to the API. Null / empty = <see cref="AppConfig.GPT_MODEL"/>.</param>
+        public GptTranslator(string? model = null)
+        {
+            _model = string.IsNullOrWhiteSpace(model) ? AppConfig.GPT_MODEL : model.Trim();
+        }
+
         /// <inheritdoc/>
         public string ProviderName => "GPT";
 
         /// <inheritdoc/>
         /// <remarks>Matches the section name expected in model_pricing.ini.</remarks>
-        public string ModelName => AppConfig.GPT_MODEL;
+        public string ModelName => _model;
 
         /// <inheritdoc/>
         public async Task<JsonObject?> CallAsync(
@@ -68,7 +76,7 @@ namespace GTA.Core
 
             var payload = new JsonObject
             {
-                ["model"]             = AppConfig.GPT_MODEL,
+                ["model"]             = _model,
                 ["input"]             = oaiInput,
                 ["max_output_tokens"] = safeTokens,
                 ["reasoning"]         = new JsonObject

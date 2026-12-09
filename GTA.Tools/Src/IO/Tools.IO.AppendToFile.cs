@@ -63,7 +63,7 @@ namespace GTA.Tools
                     sw.Flush();
                 }
 
-                sw.Write(content);
+                sw.Write(GTA.Tools.Impl.IO.FileIoUtils.NormalizeToLf(content));
                 sw.Flush();
 
                 return SuccessResult;

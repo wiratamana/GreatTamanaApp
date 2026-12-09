@@ -72,7 +72,7 @@ namespace GTA.Builder
             // The global 1h setting (cache_ttl = 1h) already survives a long call, so no ping is needed then.
             bool enabled = AppConfig.CACHE_KEEPALIVE
                            && client.SupportsCacheKeepAlive
-                           && !AppConfig.CACHE_TTL_1H;
+                           && !client.UsesOneHourCacheTtl;
             if (enabled)
                 ka._loopTask = Task.Run(() => ka.LoopAsync(ka._cts.Token));
 
@@ -83,7 +83,7 @@ namespace GTA.Builder
         {
             try
             {
-                int interval = AppConfig.CACHE_KEEPALIVE_INTERVAL_SECONDS;
+                int interval = _client.CacheKeepAliveIntervalSeconds;
 
                 int     attempts            = 0;
                 int     consecutiveFailures = 0;

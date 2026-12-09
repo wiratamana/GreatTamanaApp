@@ -82,12 +82,21 @@ public partial class LlmChatWindow : Window
     // "Stick to bottom" auto-scroll tracking
     private bool _stickToBottom = true;
 
-    // ── Backend (LLM provider) selector ──────────────────────────────────────
-    private string    _selectedBackend      = "Claude";
+    // ── Model selector (the "Model" drop-down; list = GTA.Core.ModelCatalog) ──
+    // Holds the DISPLAY NAME of the chosen model (e.g. "Claude Sonnet 5.5"). Old saved names ("Claude") still resolve.
+    private string    _selectedBackend      = ModelCatalog.Default.DisplayName;
     private ComboBox? _backendSelectorCombo;
 
-    /// <summary>Well-known backend display names shown in the UI ComboBox.</summary>
-    private static readonly string[] BACKENDS = ["Claude", "GPT (gpt-6.1-sol)", "Gemini (gemini-4-carbon)"];
+    // ── Effort selector (the "Effort" drop-down next to Model) ──
+    private string    _selectedEffort       = "high";
+    private ComboBox? _effortSelectorCombo;
+
+    /// <summary>Effort levels shown in the UI drop-down: value sent to the API → label.</summary>
+    private static readonly (string Value, string Label)[] EFFORT_LEVELS =
+        [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "X-High")];
+
+    /// <summary>Model display names shown in the UI ComboBox.</summary>
+    private static readonly string[] BACKENDS = new List<string>(ModelCatalog.DisplayNames).ToArray();
 
     // ── Agent selector ────────────────────────────────────────────────────────
     private AgentDefinition _selectedAgent = AgentRegistry.DefaultAgent;

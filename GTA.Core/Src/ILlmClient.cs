@@ -38,6 +38,19 @@ namespace GTA.Core
         /// </summary>
         bool SupportsCacheKeepAlive => false;
 
+        /// <summary>
+        /// Seconds without a cache touch before the keep-alive sends a ping. Default: the global setting
+        /// (<c>cache_keepalive_interval_seconds</c>, 240 s, made for the 300 s cache of Claude).
+        /// Gemini overrides it with a shorter time: its implicit cache is dropped earlier than the nominal 5 minutes.
+        /// </summary>
+        int CacheKeepAliveIntervalSeconds => AppConfig.CACHE_KEEPALIVE_INTERVAL_SECONDS;
+
+        /// <summary>
+        /// True when the chat itself writes 1-hour cache entries (then no keep-alive is needed for a long tool / long call).
+        /// Default: the global Claude setting <c>cache_ttl = 1h</c>. Gemini has no such mode, so it returns false.
+        /// </summary>
+        bool UsesOneHourCacheTtl => AppConfig.CACHE_TTL_1H;
+
         /// <summary>Why the last keep-alive ping failed (null when the last ping was fine or none was sent). For the GUI.</summary>
         string? LastKeepAliveError => null;
 

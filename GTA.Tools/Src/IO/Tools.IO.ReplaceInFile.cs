@@ -90,9 +90,9 @@ namespace GTA.Tools
             catch (IOException ex)              { return $"Error: IO error while reading '{path}': {ex.Message}"; }
             catch (Exception ex)                { return $"Error: Unexpected error while reading '{path}': {ex.Message}"; }
 
-            // ── Line endings: work on LF-only text, then write the file's own line ending back ──
-            // The model usually sends "\n", the file may use CRLF. Instead of failing with "no match",
-            // both sides are compared as LF and the original style is restored when saving.
+            // ── Line endings: work on LF-only text and save it as LF-only ──
+            // The model usually sends "\n", the file may use CRLF. Both sides are compared as LF.
+            // The result is always written with LF (CRLF files are converted).
             string? eol = DetectDominantEol(original, out bool mixedEol);
             string work = NormalizeFileToLf(original, eol);
 
@@ -143,9 +143,7 @@ namespace GTA.Tools
             if (replacements == 0)
                 return $"No matches found for \"{oldText}\" — file was not modified.";
 
-            // Back to the file's own line ending style (nothing to do for LF files).
-            if (eol != null && eol != "\n")
-                modified = modified.Replace("\n", eol);
+            // The file is always saved with LF (\n) line endings. CRLF / CR are NOT restored.
 
             string tempPath = path + ".tmp_" + Guid.NewGuid().ToString("N");
             try
@@ -169,8 +167,8 @@ namespace GTA.Tools
                 return $"Error: Unexpected error while writing '{path}': {ex.Message}";
             }
 
-            return SuccessWithNote(mixedEol
-                ? "WARNING: the file had mixed line endings; all lines now use the most common style."
+            return SuccessWithNote(eol != null && eol != "\n"
+                ? "NOTE: the file's line endings were converted to LF (\\n)."
                 : null);
         }
 

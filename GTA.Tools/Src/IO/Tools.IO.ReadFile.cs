@@ -9,11 +9,54 @@ namespace GTA.Tools
     internal static partial class ToolsIO
     {
         /// <summary>
-        /// read_file returns a file COMPLETELY, so it only accepts files that are small enough to fit in the model's
-        /// context (512 KB is roughly 130 000 tokens). Bigger files must be read with read_line / search_line.
+        /// SAFETY LIMIT for the answer of read_file / read_line: 100 KB is roughly 25 000 tokens. The old limit was 512 KB
+        /// (about 130 000 tokens): one read of a few lines of a session.json that held a base64 image put ~240 000 tokens into
+        /// the context and made the next call a huge cache write. Bigger files must be read with 'start'/'length',
+        /// read_line, or search_line (max_line_length).
         /// (The shared MAX_READ_BYTES of 50 MB is far too big for this: one 7 MB build.ninja made a whole call fail.)
         /// </summary>
-        private const long ReadFileMaxBytes = 512L * 1024;
+        private const long ReadFileMaxBytes = 100L * 1024;
+
+        /// <summary>
+        /// EVERY line longer than this is cut to this many characters, always (a base64 image or a minified bundle on ONE line
+        /// can be hundreds of KB). The cut is marked in the text and in a NOTE at the end.
+        /// </summary>
+        private const int LongLineCutChars = 2000;
+
+        /// <summary>Appends one numbered line. A line over <see cref="LongLineCutChars"/> is cut and marked. Returns true when it was cut.</summary>
+        private static bool AppendNumberedLine(StringBuilder sb, int index, int padWidth, string text)
+        {
+            sb.Append('[');
+            sb.Append(index.ToString().PadLeft(padWidth, '0'));
+            sb.Append("] ");
+            if (text.Length > LongLineCutChars)
+            {
+                sb.Append(text, 0, LongLineCutChars);
+                sb.Append($"… [LINE CUT: {text.Length - LongLineCutChars:N0} more characters of this line are not shown]");
+                sb.AppendLine();
+                return true;
+            }
+            sb.AppendLine(text);
+            return false;
+        }
+
+        /// <summary>Size of the answer for the lines first..last, with every long line already counted as cut.</summary>
+        private static long CappedAnswerChars(IReadOnlyList<string> lines, int first, int last)
+        {
+            long chars = 0;
+            for (int i = first; i <= last; i++)
+                chars += Math.Min(lines[i].Length, LongLineCutChars) + 8 + (lines[i].Length > LongLineCutChars ? 80 : 0);
+            return chars;
+        }
+
+        private static string TooLargeAnswerMessage(string path, int first, int last, long chars) =>
+            $"Error: lines {first}–{last} of '{path}' are too large to return (about {ToolsIOHelpers.FormatBytes(chars)}; " +
+            $"the limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}, lines over {LongLineCutChars} characters are cut). " +
+            "NOTHING was returned. Ask for a smaller range with 'length', or use search_line / search_in_dir.";
+
+        private static string CutNote(int cutLines) =>
+            $"[NOTE: {cutLines} very long line(s) were cut to {LongLineCutChars} characters. " +
+            "Use search_line (max_line_length) to look at one of them.]";
 
         [ToolTag("essential", "bootstrap")]
         [StrictParameters]
@@ -23,11 +66,13 @@ namespace GTA.Tools
                          "Each line is prefixed with its 0-based index in [NNN] format " +
                          "(3-digit padding for files under 1 000 lines, 4-digit for 1 000 or more). " +
                          "Line numbers are 0-based (the first line of the file is index 0). " +
-                         "With only 'path' it returns the WHOLE file (files up to 512 KB are accepted). " +
+                         "With only 'path' it returns the WHOLE file (files up to 100 KB are accepted). " +
                          "Optional 'start' (0-based line index) returns the file from that line to the END; " +
                          "add 'length' to return only that many lines (no extra context lines are added). " +
                          "For a bigger file use read_line, search_line or 'start'/'length'. " +
-                         "If the returned text would be bigger than 512 KB, NOTHING is returned and a warning says so.")]
+                         "SAFETY LIMIT: the answer is never bigger than 100 KB. Every line longer than 2000 characters is cut to 2000 " +
+                         "characters and a note says so (e.g. a base64 image in a JSON file). " +
+                         "If the lines you asked for are still too big, NOTHING is returned and a warning says so.")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the file to read.",
@@ -59,8 +104,10 @@ namespace GTA.Tools
                            "Use read_file with 'start'/'length', read_line, or search_line / search_in_dir " +
                            "to find specific lines, or get_file_line_count to see how many lines it has.";
 
-                string[] allLines = File.ReadAllLines(path, Encoding.UTF8);
-                int      total    = allLines.Length;
+                // ReadLines can read a file that another process has open (and recovers from a lock with a temp copy).
+                err = ToolsIOHelpers.ReadLines(path, out List<string> allLines, out _);
+                if (err != null) return err;
+                int total = allLines.Count;
 
                 if (total == 0)
                     return $"(File is empty: {path})";
@@ -72,15 +119,22 @@ namespace GTA.Tools
                            "(Need a fresh copy anyway? Request it again in the next round.)";
                 }
 
+                long chars = CappedAnswerChars(allLines, 0, total - 1);
+                if (chars > ReadFileMaxBytes)
+                    return TooLargeAnswerMessage(path, 0, total - 1, chars);
+
                 int padWidth = Math.Max(total >= 1000 ? 4 : 3, (total - 1).ToString().Length);
-                var sb       = new StringBuilder((int)Math.Min(fileSize + 1024, (long)int.MaxValue));
+                var sb       = new StringBuilder((int)Math.Min(chars + 1024, (long)int.MaxValue));
+                int cutLines = 0;
 
                 for (int i = 0; i < total; i++)
+                    if (AppendNumberedLine(sb, i, padWidth, allLines[i])) cutLines++;
+
+                if (cutLines > 0)
                 {
-                    sb.Append('[');
-                    sb.Append(i.ToString().PadLeft(padWidth, '0'));
-                    sb.Append("] ");
-                    sb.AppendLine(allLines[i]);
+                    sb.AppendLine();
+                    sb.AppendLine(CutNote(cutLines));
+                    return sb.ToString();   // not recorded in the ledger: the text is incomplete
                 }
 
                 ledger?.RecordShown(path, 0, total - 1, total, "read_file", replaceExisting: false);
@@ -93,8 +147,9 @@ namespace GTA.Tools
 
         /// <summary>
         /// read_file with 'start' and/or 'length': the lines start .. start+length-1, or start .. END OF FILE when 'length' is
-        /// missing. Unlike read_line it adds NO context margin. Same answer-size rule as the whole-file mode: when the text
-        /// to return is over <see cref="ReadFileMaxBytes"/>, nothing is returned, only a short warning.
+        /// missing. Unlike read_line it adds NO context margin. Same safety limit as the whole-file mode: lines over
+        /// <see cref="LongLineCutChars"/> are always cut, and when the answer is still over <see cref="ReadFileMaxBytes"/>,
+        /// nothing is returned, only a short warning.
         /// </summary>
         private static object ReadFileRange(JsonObject input, string path)
         {
@@ -128,15 +183,16 @@ namespace GTA.Tools
 
             int last = start + length - 1;
 
-            long chars = 0;
-            for (int i = start; i <= last; i++) chars += lineList[i].Length + 8;
+            long chars = CappedAnswerChars(lineList, start, last);
             if (chars > ReadFileMaxBytes)
-                return $"Error: lines {start}–{last} of '{path}' are too large to return (about {ToolsIOHelpers.FormatBytes(chars)}; " +
-                       $"the limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}). NOTHING was returned. " +
-                       "Ask for a smaller range with 'length', or use search_line / search_in_dir.";
+                return TooLargeAnswerMessage(path, start, last, chars);
 
             FileViewLedger? ledger = FileViewLedger.Current;
-            if (ledger != null && ledger.TryGetCovering(path, start, last, out string shownBy))
+            bool anyLongLine = false;
+            for (int i = start; i <= last && !anyLongLine; i++)
+                anyLongLine = lineList[i].Length > LongLineCutChars;
+
+            if (!anyLongLine && ledger != null && ledger.TryGetCovering(path, start, last, out string shownBy))
             {
                 return $"[Not repeated] Lines {start}–{last} of '{path}' were already returned by {shownBy} " +
                        "earlier in this same round, and the file has not changed since. See that result above. " +
@@ -145,12 +201,15 @@ namespace GTA.Tools
 
             int padWidth = Math.Max(total >= 1000 ? 4 : 3, last.ToString().Length);
             var sb       = new StringBuilder((int)Math.Min(chars + 64, (long)int.MaxValue));
+            int cutLines = 0;
             for (int i = start; i <= last; i++)
+                if (AppendNumberedLine(sb, i, padWidth, lineList[i])) cutLines++;
+
+            if (cutLines > 0)
             {
-                sb.Append('[');
-                sb.Append(i.ToString().PadLeft(padWidth, '0'));
-                sb.Append("] ");
-                sb.AppendLine(lineList[i]);
+                sb.AppendLine();
+                sb.AppendLine(CutNote(cutLines));
+                return sb.ToString();   // not recorded in the ledger: the text is incomplete
             }
 
             ledger?.RecordShown(path, start, last, total, "read_file", replaceExisting: false);

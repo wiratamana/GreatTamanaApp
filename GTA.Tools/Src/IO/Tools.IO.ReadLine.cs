@@ -18,7 +18,8 @@ namespace GTA.Tools
                          "Edit tools (edit_line/insert_line/remove_line/...) only answer \"success\", so use this tool " +
                          "to check the result of an edit when you need to. If every requested line was already returned " +
                          "earlier in the same round and the file is unchanged, this tool answers with a short " +
-                         "'[Not repeated]' pointer instead of the text.")]
+                         "'[Not repeated]' pointer instead of the text. " +
+                         "SAFETY LIMIT: the answer is never bigger than 100 KB; lines longer than 2000 characters are cut and a note says so.")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the text file to read.",
@@ -87,15 +88,23 @@ namespace GTA.Tools
             int showStart = Math.Max(0, start - 5);
             int showEnd   = Math.Min(totalLines - 1, lastIdx + 5);
 
+            // SAFETY LIMIT (same as read_file): lines over 2000 characters are cut, and an answer over 100 KB is refused.
+            long answerChars = CappedAnswerChars(lineList, showStart, showEnd);
+            if (answerChars > ReadFileMaxBytes)
+                return TooLargeAnswerMessage(path, showStart, showEnd, answerChars);
+
             int padWidth = Math.Max(totalLines >= 1000 ? 4 : 3, showEnd.ToString().Length);
-            var sb       = new StringBuilder((showEnd - showStart + 1) * 80);
+            var sb       = new StringBuilder((int)Math.Min(answerChars + 64, (long)int.MaxValue));
+            int cutLines = 0;
 
             for (int i = showStart; i <= showEnd; i++)
+                if (AppendNumberedLine(sb, i, padWidth, allLines[i])) cutLines++;
+
+            if (cutLines > 0)
             {
-                sb.Append('[');
-                sb.Append(i.ToString().PadLeft(padWidth, '0'));
-                sb.Append("] ");
-                sb.AppendLine(allLines[i]);
+                sb.AppendLine();
+                sb.AppendLine(CutNote(cutLines));
+                return sb.ToString();   // not recorded in the ledger: the text is incomplete
             }
 
             ledger?.RecordShown(path, showStart, showEnd, totalLines, "read_line", replaceExisting: false);

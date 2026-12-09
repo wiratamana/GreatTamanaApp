@@ -17,6 +17,9 @@ namespace GTA.Core
         public int ThoughtsTokens   = 0;
         public int CachedTokens     = 0;
 
+        /// <summary>The last "usageMetadata" object of the stream as JSON (diagnostics for a prompt-cache miss only).</summary>
+        public string RawUsageJson  = "";
+
         /// <summary>True when the stream was cut (network exception, or ended without a terminal finishReason/[DONE]) before the model genuinely finished.</summary>
         public bool WasInterrupted = false;
 
@@ -56,24 +59,39 @@ namespace GTA.Core
             StringBuilder openText = new();
             string?       openSignature = null;
 
+            // The UI block (renderer.OnBlockStart) is opened only when REAL text arrives. Gemini often sends an EMPTY text part
+            // that only carries a thoughtSignature (usually right after the functionCall) and empty thought parts. Opening a UI
+            // block for them made an empty text section (a divider line + an empty panel) in every round: the white gap between
+            // rounds that Claude chats do not have. The block is still kept in the history (the signature must go back to Gemini).
+            bool          openStarted = false;
+
             async Task FlushOpenBlockAsync()
             {
                 if (openKind == null) return;
 
-                renderer.OnBlockStop(blockIndex, openKind, openText.Length);
+                bool hasText = openText.Length > 0;
+                bool hasSig  = !string.IsNullOrEmpty(openSignature);
 
-                JsonObject block = openKind == "thinking"
-                    ? new JsonObject { ["type"] = "thinking", ["thinking"] = openText.ToString(), ["signature"] = "" }
-                    : new JsonObject { ["type"] = "text",     ["text"]     = openText.ToString() };
-                if (!string.IsNullOrEmpty(openSignature))
-                    block["thought_signature"] = openSignature;
+                if (openStarted)
+                    renderer.OnBlockStop(blockIndex, openKind, openText.Length);
 
-                result.ContentBlocks.Add(block);
-                blockIndex++;
+                // Empty and without a signature = nothing to keep (and nothing to send back later).
+                if (hasText || hasSig)
+                {
+                    JsonObject block = openKind == "thinking"
+                        ? new JsonObject { ["type"] = "thinking", ["thinking"] = openText.ToString(), ["signature"] = "" }
+                        : new JsonObject { ["type"] = "text",     ["text"]     = openText.ToString() };
+                    if (hasSig)
+                        block["thought_signature"] = openSignature;
+
+                    result.ContentBlocks.Add(block);
+                    blockIndex++;
+                }
 
                 openKind = null;
                 openText = new StringBuilder();
                 openSignature = null;
+                openStarted = false;
                 await Task.CompletedTask;
             }
 
@@ -157,17 +175,24 @@ namespace GTA.Core
                                         await FlushOpenBlockAsync();
 
                                     if (openKind == null)
-                                    {
                                         openKind = kind;
-                                        await renderer.OnBlockStart(blockIndex, kind, "", "");
-                                    }
 
                                     openText.Append(chunk);
                                     if (!string.IsNullOrEmpty(thoughtSig))
                                         openSignature = thoughtSig;
 
-                                    if (isThought) renderer.OnThinkingChunk(blockIndex, chunk);
-                                    else           renderer.OnTextChunk(blockIndex, chunk);
+                                    // Open the UI block only for REAL text (see openStarted above).
+                                    if (!openStarted && chunk.Length > 0)
+                                    {
+                                        openStarted = true;
+                                        await renderer.OnBlockStart(blockIndex, kind, "", "");
+                                    }
+
+                                    if (openStarted && chunk.Length > 0)
+                                    {
+                                        if (isThought) renderer.OnThinkingChunk(blockIndex, chunk);
+                                        else           renderer.OnTextChunk(blockIndex, chunk);
+                                    }
                                 }
                                 // Other part kinds (executable code, etc.) skipped gracefully.
                             }
@@ -176,6 +201,8 @@ namespace GTA.Core
 
                     if (node["usageMetadata"] is JsonNode usage)
                     {
+                        // Raw copy of the last usage block, only used to explain a prompt-cache miss (cacheTokensDetails, promptTokensDetails ...).
+                        try { result.RawUsageJson = usage.ToJsonString(); } catch { /* diagnostics only */ }
                         if (usage["promptTokenCount"]      is JsonNode inp)  result.InputTokens      = inp.GetValue<int>();
                         if (usage["candidatesTokenCount"]  is JsonNode cand) result.CandidatesTokens = cand.GetValue<int>();
                         if (usage["thoughtsTokenCount"]    is JsonNode th)   result.ThoughtsTokens   = th.GetValue<int>();

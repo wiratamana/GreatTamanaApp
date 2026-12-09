@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -22,12 +25,21 @@ namespace GTA.Core
 
         // ─────────────────────────────────────────────────────────────────────
 
+        private readonly string _model;
+
+        /// <param name="model">Model sent to the API (without the "models/" prefix). Null / empty = <see cref="AppConfig.GEMINI_MODEL"/>.</param>
+        public GeminiTranslator(string? model = null)
+        {
+            string m = string.IsNullOrWhiteSpace(model) ? AppConfig.GEMINI_MODEL : model.Trim();
+            _model = m.StartsWith("models/", StringComparison.OrdinalIgnoreCase) ? m.Substring(7) : m;
+        }
+
         /// <inheritdoc/>
         public string ProviderName => "Gemini";
 
         /// <inheritdoc/>
         /// <remarks>Matches the section name expected in model_pricing.ini.</remarks>
-        public string ModelName => AppConfig.GEMINI_MODEL;
+        public string ModelName => _model;
 
         /// <inheritdoc/>
         public async Task<JsonObject?> CallAsync(
@@ -43,6 +55,7 @@ namespace GTA.Core
             CancellationToken ct = default)
         {
             logger.LastCallExceededContextLength = false;
+            long callStartTs = Stopwatch.GetTimestamp();   // for the cache-miss report (idle time since the previous answer)
 
             string url = BuildUrl();
 
@@ -189,6 +202,10 @@ namespace GTA.Core
 
                     int freshInputTokens = Math.Max(0, streamResult.InputTokens - streamResult.CachedTokens);
 
+                    // PROMPT-CACHE HEALTH: the next call must read (about) the whole previous prompt from Google's cache.
+                    // When it does not, say WHY (our prefix changed, or Google did not find the entry). Never throws.
+                    CheckCacheHealth(activeContents, geminiTools, systemPrompt, streamResult, attempt, callStartTs, logger);
+
                     if (debug)
                         logger.LogInfo(
                             $"[Gemini] in={freshInputTokens} " +
@@ -288,6 +305,317 @@ namespace GTA.Core
 
             return null;
         }
+        // ═════════════════════════════════════════════════════════════════════
+        //  PROMPT-CACHE HEALTH (diagnostics only, it never changes a request)
+        //
+        //  Real case (session 6bd6ee1f, rounds 38 and 39): 262k of 272k prompt tokens were billed at the full price, only the
+        //  system prompt + tool declarations (10,251 tokens) came from the cache, two rounds in a row, 6 s after a perfect hit.
+        //  Nothing in the log said why. Now every miss is explained: did OUR prefix change (system prompt, tools, which
+        //  message), or was it byte-identical (= Google did not find its cache entry)? Plus idle time, new connections,
+        //  keep-alive pings and the raw usage block from Google.
+        // ═════════════════════════════════════════════════════════════════════
+
+        private const int CACHE_MISS_MIN_TOKENS = 20_000;
+
+        private static int s_connectionsOpened;
+        private static int s_pingsSent;
+
+        private sealed class PrefixFingerprint
+        {
+            public string   SystemHash = "";
+            public string   ToolsHash  = "";
+            public string[] Content = Array.Empty<string>();
+            public string[] Brief   = Array.Empty<string>();
+            public int      PromptTokens;
+            public long     EndTs;
+            public int      Connections;
+            public int      Pings;
+        }
+
+        // One entry per conversation (key = hash of the FIRST message): Sub Agents and Workers may share this client object
+        // while they run, and their history must not be compared with the main chat.
+        private readonly ConcurrentDictionary<string, PrefixFingerprint> _lastPrompt = new(StringComparer.Ordinal);
+
+        private static string ShortHash(string text) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 6);
+
+        private void CheckCacheHealth(
+            JsonArray          contents,
+            JsonArray          tools,
+            string             systemPrompt,
+            GeminiStreamResult sr,
+            int                attempt,
+            long               callStartTs,
+            IAgentLogger       logger)
+        {
+            try
+            {
+                if (contents.Count == 0 || sr.InputTokens <= 0) return;
+
+                var fp = new PrefixFingerprint
+                {
+                    SystemHash   = ShortHash(systemPrompt ?? ""),
+                    ToolsHash    = ShortHash(tools.ToJsonString()),
+                    Content      = new string[contents.Count],
+                    Brief        = new string[contents.Count],
+                    PromptTokens = sr.InputTokens,
+                    EndTs        = Stopwatch.GetTimestamp(),
+                    Connections  = Volatile.Read(ref s_connectionsOpened),
+                    Pings        = Volatile.Read(ref s_pingsSent),
+                };
+                for (int i = 0; i < contents.Count; i++)
+                {
+                    string js = contents[i]?.ToJsonString() ?? "";
+                    fp.Content[i] = ShortHash(js);
+                    fp.Brief[i]   = $"#{i} ({contents[i]?["role"]?.GetValue<string>() ?? "?"}, {js.Length:N0} chars)";
+                }
+
+                string key = fp.Content[0];
+                _lastPrompt.TryGetValue(key, out PrefixFingerprint? prev);
+                if (_lastPrompt.Count > 32) _lastPrompt.Clear();
+                _lastPrompt[key] = fp;
+
+                if (prev == null || prev.PromptTokens < CACHE_MISS_MIN_TOKENS || sr.CachedTokens >= prev.PromptTokens / 2)
+                    return;
+
+                bool sysSame   = prev.SystemHash == fp.SystemHash;
+                bool toolsSame = prev.ToolsHash  == fp.ToolsHash;
+                int  common    = Math.Min(prev.Content.Length, fp.Content.Length);
+                int  firstDiff = -1;
+                for (int i = 0; i < common; i++)
+                {
+                    if (prev.Content[i] != fp.Content[i]) { firstDiff = i; break; }
+                }
+
+                string ourPart;
+                if (!sysSame || !toolsSame)
+                    ourPart = $"OUR PREFIX CHANGED: system prompt {(sysSame ? "same" : "CHANGED")}, tool declarations " +
+                              $"{(toolsSame ? "same" : "CHANGED (a tool was loaded or changed, so a miss is expected here)")}.";
+                else if (firstDiff >= 0)
+                    ourPart = $"OUR PREFIX CHANGED: message {fp.Brief[firstDiff]} is not the same as in the previous request " +
+                              $"(it was {prev.Brief[firstDiff]}). Nothing after it can come from the cache. Something edited the history in place.";
+                else
+                    ourPart = $"Our prefix did NOT change: the system prompt, the tool declarations and the first {common} messages are " +
+                              "byte-identical to the previous request. So Google did not find its cache entry (evicted, or the call reached a server without it).";
+
+                double idle     = Stopwatch.GetElapsedTime(prev.EndTs, callStartTs).TotalSeconds;
+                int    newConns = fp.Connections - prev.Connections;
+                int    pings    = fp.Pings - prev.Pings;
+                double pct      = 100.0 * sr.CachedTokens / prev.PromptTokens;
+
+                string msg =
+                    $"Gemini cache miss: read {sr.CachedTokens:N0} of ~{prev.PromptTokens:N0} context tokens from cache ({pct:0}%), " +
+                    $"so ~{Math.Max(0, sr.InputTokens - sr.CachedTokens):N0} tokens were billed at the full input price. " +
+                    $"Idle since the previous answer: {idle:0}s | new connections since then: {newConns} | " +
+                    $"keep-alive pings since then: {pings} | send attempt: {attempt}. {ourPart}" +
+                    (string.IsNullOrEmpty(sr.RawUsageJson) ? "" : $" Usage block from Google: {sr.RawUsageJson}");
+
+                logger.LogWarning(msg);
+                SessionFileLogger.Log("GEMINI_CACHE", msg);
+            }
+            catch
+            {
+                // Diagnostics must never break a call.
+            }
+        }
+
+        // ═════════════════════════════════════════════════════════════════════
+        //  CACHE KEEP-ALIVE (same job as for Claude, see CacheKeepAlive / CallCacheKeepAlive in GTA.Builder)
+        //
+        //  Google's implicit prompt cache is dropped after a few minutes without a touch. A long thinking phase
+        //  (5+ minutes, no request goes out) or a long tool therefore threw the whole history away and the next round paid
+        //  the full price again. A ping is a tiny NON-streaming request (maxOutputTokens = 1) with exactly the same prefix
+        //  (contents, system prompt, tools, thinking config) as the real call. It READS the cached prefix, and that
+        //  restarts the timer.
+        // ═════════════════════════════════════════════════════════════════════
+
+        private const int KEEPALIVE_TIMEOUT_SECONDS = 120;
+        private const int KEEPALIVE_MAX_SEND_ATTEMPTS = 3;
+
+        private volatile string? _lastKeepAliveError;
+        private volatile bool    _lastKeepAliveTransient;
+        private volatile bool    _keepAliveDisabled;
+        private int              _keepAliveClientErrors;
+
+        /// <inheritdoc/>
+        public bool SupportsCacheKeepAlive =>
+            !_keepAliveDisabled && !string.IsNullOrWhiteSpace(AppConfig.GEMINI_API_KEY);
+
+        /// <inheritdoc/>
+        /// <remarks>Shorter than Claude's 240 s: real sessions lost the Gemini cache after only 169 s and 272 s of idle time.</remarks>
+        public int CacheKeepAliveIntervalSeconds =>
+            Math.Min(AppConfig.CACHE_KEEPALIVE_INTERVAL_SECONDS, AppConfig.GEMINI_KEEPALIVE_MAX_INTERVAL_SECONDS);
+
+        /// <inheritdoc/>
+        /// <remarks>Gemini has no 1-hour cache mode: the Claude setting cache_ttl = 1h must not switch its pings off.</remarks>
+        public bool UsesOneHourCacheTtl => false;
+
+        /// <inheritdoc/>
+        public string? LastKeepAliveError => _lastKeepAliveError;
+
+        /// <inheritdoc/>
+        public bool LastKeepAliveFailureWasTransient => _lastKeepAliveTransient;
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Tool phase: the history ends with the assistant message that holds the unanswered functionCall(s). That message
+        /// is dropped, so the ping has the prefix of the call that just ended (the cache entry that has to stay alive).
+        /// </remarks>
+        public Task<TokenUsage?> KeepCacheWarmAsync(
+            JsonArray         messages,
+            JsonArray         tools,
+            string            systemPrompt,
+            string            thinking,
+            string            effort,
+            IAgentLogger      logger,
+            CancellationToken ct = default)
+        {
+            JsonArray contents = TranslateMessages(messages);
+            while (contents.Count > 0 && contents[^1]?["role"]?.GetValue<string>() == "model")
+                contents.RemoveAt(contents.Count - 1);
+
+            return PingAsync(contents, tools, systemPrompt, thinking, effort, ct);
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Long model call: <paramref name="messages"/> is the exact history of the running call (ends with a user message).</remarks>
+        public Task<TokenUsage?> KeepCacheWarmDuringCallAsync(
+            JsonArray         messages,
+            JsonArray         tools,
+            string            systemPrompt,
+            string            thinking,
+            string            effort,
+            IAgentLogger      logger,
+            CancellationToken ct = default)
+            => PingAsync(TranslateMessages(messages), tools, systemPrompt, thinking, effort, ct);
+
+        private async Task<TokenUsage?> PingAsync(
+            JsonArray         contents,
+            JsonArray         tools,
+            string            systemPrompt,
+            string            thinking,
+            string            effort,
+            CancellationToken ct)
+        {
+            _lastKeepAliveError     = null;
+            _lastKeepAliveTransient = false;
+
+            if (string.IsNullOrWhiteSpace(AppConfig.GEMINI_API_KEY))
+            {
+                _lastKeepAliveError = "gemini_api_key is empty in Config\\init.ini.";
+                return null;
+            }
+
+            if (contents.Count == 0 || contents[^1]?["role"]?.GetValue<string>() != "user")
+            {
+                _lastKeepAliveError = "nothing to ping (the history does not end with a user message).";
+                return null;
+            }
+
+            string payloadJson;
+            try
+            {
+                payloadJson = BuildPayload(
+                    contents, TranslateTools(tools), systemPrompt, 1, ResolveThinkingBudget(thinking, effort)).ToJsonString();
+            }
+            catch (Exception ex)
+            {
+                _lastKeepAliveError = $"could not build the ping: {ex.Message}";
+                return null;
+            }
+
+            string url = $"{API_ROOT}{_model}:generateContent";
+
+            for (int send = 1; send <= KEEPALIVE_MAX_SEND_ATTEMPTS; send++)
+            {
+                (TokenUsage? usage, string? error, int status, bool timedOut) = await PingOnceAsync(url, payloadJson, ct).ConfigureAwait(false);
+
+                if (usage.HasValue)
+                {
+                    _keepAliveClientErrors  = 0;
+                    _lastKeepAliveError     = null;
+                    _lastKeepAliveTransient = false;
+                    return usage;
+                }
+
+                // Worth sending again AT ONCE: network / proxy / TLS error, 408, 5xx. Not 429 (sending again makes it worse),
+                // not other 4xx, and not a ping that already burned its own 120 s timeout.
+                bool transient = !timedOut && (status is 408 or 500 or 502 or 503 or 504 || status == 0);
+
+                _lastKeepAliveError     = $"{error} [send {send}/{KEEPALIVE_MAX_SEND_ATTEMPTS}, HTTP {status}]";
+                // The loop may also retry at once after a timeout (the cache was not refreshed), so a timeout counts as temporary for it.
+                _lastKeepAliveTransient = timedOut || transient;
+
+                if (status is >= 400 and < 500 and not 408 and not 429)
+                {
+                    // The API rejected the ping itself: repeating it is pointless. 3 rejections in a row switch pings off.
+                    if (Interlocked.Increment(ref _keepAliveClientErrors) >= 3)
+                        _keepAliveDisabled = true;
+                    break;
+                }
+
+                SessionFileLogger.Log("GEMINI",
+                    $"Keep-alive ping failed on send {send}/{KEEPALIVE_MAX_SEND_ATTEMPTS}: {error} (HTTP {status})" +
+                    (transient && send < KEEPALIVE_MAX_SEND_ATTEMPTS ? " - sending again at once" : ""));
+
+                if (!transient) break;
+            }
+
+            return null;
+        }
+
+        private static async Task<(TokenUsage? Usage, string? Error, int Status, bool TimedOut)> PingOnceAsync(
+            string url, string payloadJson, CancellationToken ct)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(KEEPALIVE_TIMEOUT_SECONDS));
+            Interlocked.Increment(ref s_pingsSent);   // only used to explain a prompt-cache miss
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                request.Headers.TryAddWithoutValidation("x-goog-api-key", AppConfig.GEMINI_API_KEY);
+                request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+
+                using HttpResponseMessage response = await _sharedProxyClient.Value
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+
+                string raw    = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                int    status = (int)response.StatusCode;
+
+                if (!response.IsSuccessStatusCode)
+                    return (null, $"HTTP {status}: {TryExtractError(raw)}", status, false);
+
+                JsonNode? node  = JsonNode.Parse(raw);
+                JsonNode? usage = node?["usageMetadata"];
+                if (usage == null)
+                    return (null, "ping response contained no usageMetadata", status, false);
+
+                int prompt     = usage["promptTokenCount"]?.GetValue<int>()        ?? 0;
+                int cached     = usage["cachedContentTokenCount"]?.GetValue<int>() ?? 0;
+                int candidates = usage["candidatesTokenCount"]?.GetValue<int>()    ?? 0;
+                int thoughts   = usage["thoughtsTokenCount"]?.GetValue<int>()      ?? 0;
+
+                return (new TokenUsage
+                {
+                    InputTokens          = Math.Max(0, prompt - cached),
+                    OutputTokens         = candidates + thoughts,
+                    CacheReadInputTokens = cached,
+                }, null, status, false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;   // the tool / call finished (or STOP): the keep-alive loop ends
+            }
+            catch (OperationCanceledException)
+            {
+                return (null, $"ping timed out after {KEEPALIVE_TIMEOUT_SECONDS}s", 0, true);
+            }
+            catch (Exception ex)
+            {
+                return (null, ex.InnerException?.Message ?? ex.Message, 0, false);
+            }
+        }
 
         private static int ResolveThinkingBudget(string thinking, string effort)
         {
@@ -315,31 +643,15 @@ namespace GTA.Core
 
                 if (role == "user")
                 {
-                    if (IsToolResultTurn(content))
+                    // A user message that holds tool_result blocks is NOT always "only tool results":
+                    // the loop appends text / image blocks to the SAME message (a message the user typed
+                    // while tools were running, the "[User pressed STOP]" note, the "retry" text that
+                    // ConversationHistoryRepair merges in, injected files ...). Such a message must still
+                    // produce ONE functionResponse per tool_result. If the tool_results are lost, Gemini
+                    // sees a functionCall turn without its functionResponse and the chat is dead.
+                    if (HasToolResult(content))
                     {
-                        var parts      = new JsonArray();
-                        var videoParts = new JsonArray();   // videos from read_video: sent after ALL function responses
-                        foreach (JsonNode? block in content!.AsArray())
-                        {
-                            if (block == null) continue;
-                            if (block["type"]?.GetValue<string>() != "tool_result") continue;
-
-                            string toolUseId = block["tool_use_id"]?.GetValue<string>() ?? "";
-                            string name      = RecoverNameFromToolUseId(toolUseId);
-                            string outputTxt = ExtractText(block["content"]);
-
-                            parts.Add(new JsonObject
-                            {
-                                ["functionResponse"] = new JsonObject
-                                {
-                                    ["name"]     = name,
-                                    ["response"] = new JsonObject { ["result"] = outputTxt },
-                                },
-                            });
-                            CollectVideoParts(block["content"], videoParts);
-                        }
-                        foreach (JsonNode? vp in videoParts)
-                            parts.Add(vp!.DeepClone());
+                        JsonArray parts = TranslateUserTurnWithToolResults(content!.AsArray());
                         if (parts.Count > 0)
                             result.Add(new JsonObject { ["role"] = "user", ["parts"] = parts });
                     }
@@ -479,11 +791,110 @@ namespace GTA.Core
             return sep >= 0 && sep + 2 <= toolUseId.Length ? toolUseId[(sep + 2)..] : toolUseId;
         }
 
-        /// <summary>True when the content array contains only tool_result blocks.</summary>
-        private static bool IsToolResultTurn(JsonNode? content)
+        /// <summary>True when the content array holds at least one tool_result block (it may hold text / image blocks too).</summary>
+        private static bool HasToolResult(JsonNode? content)
         {
             if (content is not JsonArray arr || arr.Count == 0) return false;
-            return arr.All(n => n?["type"]?.GetValue<string>() == "tool_result");
+            return arr.Any(n => n?["type"]?.GetValue<string>() == "tool_result");
+        }
+
+        /// <summary>
+        /// One user turn that contains tool_result blocks (and maybe extra text / image blocks).
+        /// Order of the parts: ALL functionResponse parts first (Gemini wants them directly after the functionCall turn),
+        /// then the images / videos that came INSIDE the tool results (each image has a short label so the model knows which
+        /// tool it belongs to), then every other block (user text, STOP note, injected files) in its original order.
+        /// </summary>
+        private static JsonArray TranslateUserTurnWithToolResults(JsonArray blocks)
+        {
+            var responseParts = new JsonArray();
+            var mediaParts    = new JsonArray();
+            var otherParts    = new JsonArray();
+
+            foreach (JsonNode? block in blocks)
+            {
+                if (block == null) continue;
+                string btype = block["type"]?.GetValue<string>() ?? "";
+
+                switch (btype)
+                {
+                    case "tool_result":
+                    {
+                        string toolUseId = block["tool_use_id"]?.GetValue<string>() ?? "";
+                        string name      = RecoverNameFromToolUseId(toolUseId);
+                        string outputTxt = ExtractText(block["content"]);
+
+                        responseParts.Add(new JsonObject
+                        {
+                            ["functionResponse"] = new JsonObject
+                            {
+                                ["name"]     = name,
+                                ["response"] = new JsonObject { ["result"] = outputTxt },
+                            },
+                        });
+                        CollectImageParts(block["content"], name, mediaParts);
+                        CollectVideoParts(block["content"], mediaParts);
+                        break;
+                    }
+
+                    case "text":
+                    {
+                        string text = block["text"]?.GetValue<string>() ?? "";
+                        if (text.Length > 0)
+                            otherParts.Add(new JsonObject { ["text"] = text });
+                        break;
+                    }
+
+                    case "image":
+                    {
+                        string data = block["source"]?["data"]?.GetValue<string>() ?? "";
+                        if (data.Length == 0) break;
+                        otherParts.Add(new JsonObject
+                        {
+                            ["inlineData"] = new JsonObject
+                            {
+                                ["mimeType"] = block["source"]?["media_type"]?.GetValue<string>() ?? "image/png",
+                                ["data"]     = data,
+                            },
+                        });
+                        break;
+                    }
+                    // Other block types are skipped gracefully.
+                }
+            }
+
+            var parts = new JsonArray();
+            foreach (JsonNode? p in responseParts) parts.Add(p!.DeepClone());
+            foreach (JsonNode? p in mediaParts)    parts.Add(p!.DeepClone());
+            foreach (JsonNode? p in otherParts)    parts.Add(p!.DeepClone());
+            return parts;
+        }
+
+        /// <summary>
+        /// A function response can only carry text, so an image returned by a tool (load_image, screenshots ...) goes into the
+        /// same user turn as extra inlineData parts, right after the functionResponse parts. Without this the Gemini model never
+        /// sees the picture, it only gets the text of the result and starts to guess.
+        /// </summary>
+        private static void CollectImageParts(JsonNode? toolResultContent, string toolName, JsonArray into)
+        {
+            if (toolResultContent is not JsonArray blocks) return;
+
+            foreach (JsonNode? b in blocks)
+            {
+                if (b?["type"]?.GetValue<string>() != "image") continue;
+
+                string data = b["source"]?["data"]?.GetValue<string>() ?? "";
+                if (data.Length == 0) continue;
+
+                into.Add(new JsonObject { ["text"] = $"[Image returned by the tool call '{toolName}':]" });
+                into.Add(new JsonObject
+                {
+                    ["inlineData"] = new JsonObject
+                    {
+                        ["mimeType"] = b["source"]?["media_type"]?.GetValue<string>() ?? "image/png",
+                        ["data"]     = data,
+                    },
+                });
+            }
         }
 
         /// <summary>Translate a user content payload to a Gemini "parts" array.</summary>
@@ -666,8 +1077,15 @@ namespace GTA.Core
             return payload;
         }
 
-        private static string BuildUrl() =>
-            $"{API_ROOT}{AppConfig.GEMINI_MODEL}:streamGenerateContent?alt=sse";
+        private string BuildUrl() =>
+            $"{API_ROOT}{_model}:streamGenerateContent?alt=sse";
+        /// <summary>Counts every new TCP/TLS connection (through the proxy). Only used to explain a prompt-cache miss.</summary>
+        private static async ValueTask<System.IO.Stream> ConnectCountedAsync(SocketsHttpConnectionContext ctx, CancellationToken token)
+        {
+            Interlocked.Increment(ref s_connectionsOpened);
+            return await SystemProxy.RaceConnectAsync(ctx.DnsEndPoint, token).ConfigureAwait(false);
+        }
+
 
         private static readonly Lazy<HttpClient> _sharedProxyClient = new(() =>
         {
@@ -677,7 +1095,7 @@ namespace GTA.Core
                 UseProxy                    = true,
                 DefaultProxyCredentials     = CredentialCache.DefaultCredentials,
                 ConnectTimeout              = TimeSpan.FromSeconds(AppConfig.CONNECT_TIMEOUT_SECONDS),
-                ConnectCallback             = static (ctx, token) => SystemProxy.RaceConnectAsync(ctx.DnsEndPoint, token),
+                ConnectCallback             = static (ctx, token) => ConnectCountedAsync(ctx, token),
                 PooledConnectionLifetime    = TimeSpan.FromMinutes(AppConfig.GEMINI_POOLED_CONNECTION_LIFETIME_MINUTES),
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(AppConfig.GEMINI_POOLED_CONNECTION_IDLE_MINUTES),
                 KeepAlivePingPolicy         = HttpKeepAlivePingPolicy.Always,

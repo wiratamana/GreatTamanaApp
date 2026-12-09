@@ -331,12 +331,28 @@ public partial class LlmChatWindow
     private static readonly SolidColorBrush KaPillBorder    = new(Color.FromArgb(170, 90, 210, 140));
     private static readonly SolidColorBrush KaPillBorderHot = new(Color.FromRgb(130, 230, 170));
 
+    // Same pill in RED = the prompt cache broke in that round (it read less than half of the previous prompt from the cache).
+    private static readonly SolidColorBrush RoundPillBrokenBg        = new(Color.FromArgb(70,  230, 70, 70));
+    private static readonly SolidColorBrush RoundPillBrokenBgHot     = new(Color.FromArgb(150, 230, 70, 70));
+    private static readonly SolidColorBrush RoundPillBrokenBorder    = new(Color.FromArgb(200, 245, 100, 100));
+    private static readonly SolidColorBrush RoundPillBrokenBorderHot = new(Color.FromRgb(255, 130, 130));
+    private static readonly SolidColorBrush RoundPillBrokenFg        = new(Color.FromRgb(255, 140, 140));
+
     /// <summary>Lives in <c>pill.Tag</c>: lets the live stream recolour the pill after the round's usage arrives.</summary>
     private sealed class RoundPillState
     {
         public bool    Ttl1h;
         public bool    KeepAlive;
+        public bool    CacheBroken;
         public Action? Refresh;
+    }
+
+    /// <summary>Colour the round pill RED when the prompt cache broke in this round (call again when usage arrives).</summary>
+    internal static void ApplyRoundCacheBreakMark(Control badge, DisplayRound round)
+    {
+        if (badge.Tag is not RoundPillState st) return;
+        st.CacheBroken = round.CacheBroken;
+        st.Refresh?.Invoke();
     }
 
     /// <summary>Colour the round pill amber when this round used the 1-hour cache TTL (call again when usage arrives).</summary>
@@ -419,6 +435,7 @@ public partial class LlmChatWindow
         {
             Ttl1h     = round.Usage?.CacheTtl1h == true,
             KeepAlive = round.KeepAlivePings > 0,
+            CacheBroken = round.CacheBroken,
         };
         pill.Tag = pillState;
         ToolTip.SetTip(pill, BuildRoundTooltip(round));
@@ -427,6 +444,13 @@ public partial class LlmChatWindow
         void Refresh()
         {
             bool hot = hovered || logBorder.IsVisible;
+            if (pillState.CacheBroken)   // the prompt cache broke in this round => red pill (wins over amber / green)
+            {
+                pill.Background    = hot ? RoundPillBrokenBgHot     : RoundPillBrokenBg;
+                pill.BorderBrush   = hot ? RoundPillBrokenBorderHot : RoundPillBrokenBorder;
+                numText.Foreground = hot ? Brushes.White            : RoundPillBrokenFg;
+                return;
+            }
             bool ttl = pillState.Ttl1h;   // 1-hour cache TTL used in this round => amber pill
             bool ka  = pillState.KeepAlive && !ttl;   // cache keep-alive pings worked in this round => green pill
             pill.Background      = hot ? (ka ? KaPillBgHot     : ttl ? RoundPill1hBgHot     : RoundPillBgHot)     : (ka ? KaPillBg     : ttl ? RoundPill1hBg     : RoundPillBg);
@@ -535,6 +559,21 @@ public partial class LlmChatWindow
                 TextWrapping = TextWrapping.Wrap,
             });
         }
+        // Prompt cache broke in this round (the round number is red).
+        if (round.CacheBroken && round.Usage.HasValue)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text         = $"⚠ Cache break: read only {round.Usage.Value.CacheReadInputTokens:N0} of ~{round.CacheBrokenPrevPrompt:N0} " +
+                               "tokens that the previous round left in the cache. The rest was billed at the full input price." +
+                               (string.IsNullOrEmpty(round.CacheBrokenHint) ? "" : " " + round.CacheBrokenHint),
+                FontSize     = 11,
+                Foreground   = KaBadFg,
+                TextWrapping = TextWrapping.Wrap,
+                Margin       = new Thickness(0, 0, 0, 4),
+            });
+        }
+
         // Cache keep-alive (pings sent while this round's tools ran a long time).
         string? keepAliveText = BuildKeepAliveText(round);
         if (keepAliveText != null)

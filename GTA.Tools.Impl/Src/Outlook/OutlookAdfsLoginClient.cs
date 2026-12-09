@@ -153,6 +153,75 @@ public sealed class OutlookAdfsLoginClient : IDisposable
             $"Expected string property '{name}' not found in {contextForError}. Available top-level keys: {availableKeys}");
     }
 
+    private static string? CfgStr(JsonElement cfg, string name) =>
+        cfg.ValueKind == JsonValueKind.Object && cfg.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>
+    /// MANAGED (cloud-auth) domain login: AAD checks the password itself, there is NO ADFS hop.
+    /// Used when GetCredentialType returns no FederationRedirectUrl (the domain was moved from ADFS to cloud auth).
+    /// Mimics the browser: POST email+password to the page's urlPost (/common/login) -> maybe a KMSI page (/kmsi) -> 302 to redirect_uri#code=...
+    /// Returns the final 302 Location (contains the "#code=..." fragment). MFA / Conditional Access prompts are NOT handled (clear error).
+    /// </summary>
+    private async Task<string> ManagedPasswordLoginAsync(string email, string password, JsonElement pageCfg, string flowToken, string ctx, string sessionId, string authorizeUrl)
+    {
+        string canary = CfgStr(pageCfg, "canary") ?? "";
+        string urlPost = CfgStr(pageCfg, "urlPost") ?? "/common/login";
+        string currentUrl = urlPost.StartsWith("http") ? urlPost : new Uri(new Uri(authorizeUrl), urlPost).ToString();
+        var fields = new Dictionary<string, string>
+        {
+            ["i13"] = "0", ["login"] = email, ["loginfmt"] = email, ["type"] = "11", ["LoginOptions"] = "3",
+            ["lrt"] = "", ["lrtPartition"] = "", ["hisRegion"] = "", ["hisScaleUnit"] = "",
+            ["passwd"] = password, ["ps"] = "2", ["psRNGCDefaultType"] = "", ["psRNGCEntropy"] = "", ["psRNGCSLK"] = "",
+            ["canary"] = canary, ["ctx"] = ctx, ["hpgrequestid"] = sessionId, ["flowToken"] = flowToken,
+            ["PPSX"] = "", ["NewUser"] = "1", ["FoundMSAs"] = "", ["fspost"] = "0", ["i21"] = "0",
+            ["CookieDisclosure"] = "0", ["IsFidoSupported"] = "1", ["isSignupPost"] = "0", ["DfpArtifact"] = "", ["i19"] = "20000",
+        };
+
+        for (int hop = 1; hop <= 4; hop++)
+        {
+            Log($"=== STEP 3.{hop} (managed): POST to AAD {new Uri(currentUrl).AbsolutePath} ===");
+            var req = new HttpRequestMessage(HttpMethod.Post, currentUrl) { Content = new FormUrlEncodedContent(fields) };
+            req.Headers.Referrer = new Uri(authorizeUrl);
+            req.Headers.Add("Origin", "https://login.microsoftonline.com");
+            var resp = await _http.SendAsync(req);
+            if (resp.StatusCode == HttpStatusCode.Found)
+            {
+                string? loc = resp.Headers.Location?.ToString();
+                if (string.IsNullOrEmpty(loc)) throw new InvalidOperationException("Managed login: got 302 but no Location header.");
+                Log($"    (managed hop {hop}: got 302 redirect -- login accepted)");
+                return loc;
+            }
+            string body = await resp.Content.ReadAsStringAsync();
+            _dumper?.Dump($"03_managed_login_hop{hop}.html", body); // never contains the password (it is only in the request)
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"Managed login POST failed (status {(int)resp.StatusCode}). Snippet: {body[..Math.Min(300, body.Length)]}");
+
+            JsonElement page;
+            try { page = JsonDocument.Parse(ExtractConfigJson(body)).RootElement; }
+            catch (Exception ex) { throw new InvalidOperationException($"Managed login: response has no readable $Config ({ex.Message})"); }
+            string pgid = CfgStr(page, "pgid") ?? "";
+            string? errCode = CfgStr(page, "sErrorCode");
+            string? nextUrlPost = CfgStr(page, "urlPost");
+            string diag = $"pgid='{pgid}' sErrorCode='{errCode}' urlPost='{nextUrlPost}' msg='{CfgStr(page, "strServiceExceptionMessage")}'";
+            if (!string.IsNullOrEmpty(errCode))
+                throw new InvalidOperationException($"Managed login rejected by AAD: {diag}. (50126 = wrong password, 50053 = locked, 50076/50079/50158 = MFA/Conditional Access required)");
+            if (pgid == "KmsiInterrupt" || (nextUrlPost != null && nextUrlPost.EndsWith("/kmsi", StringComparison.OrdinalIgnoreCase)))
+            {
+                Log("    (got the \"Keep me signed in?\" (KMSI) prompt -- password was accepted; answering it)");
+                currentUrl = nextUrlPost!.StartsWith("http") ? nextUrlPost : new Uri(new Uri(currentUrl), nextUrlPost).ToString();
+                fields = new Dictionary<string, string>
+                {
+                    ["LoginOptions"] = "1", ["type"] = "28", ["ctx"] = CfgStr(page, "sCtx") ?? ctx,
+                    ["hpgrequestid"] = CfgStr(page, "sessionId") ?? sessionId, ["flowToken"] = CfgStr(page, "sFT") ?? flowToken,
+                    ["canary"] = CfgStr(page, "canary") ?? canary, ["i19"] = "4130",
+                };
+                continue;
+            }
+            throw new InvalidOperationException($"Managed login stopped at an unhandled page (MFA / Conditional Access / terms?): {diag}");
+        }
+        throw new InvalidOperationException("Managed login: too many hops without reaching the redirect.");
+    }
+
     public async Task<OutlookOAuthTokens> LoginAsync(string email, string password)
     {
         void Dump(string name, string content) => _dumper?.Dump(name, content);
@@ -256,15 +325,25 @@ public sealed class OutlookAdfsLoginClient : IDisposable
         if (!resp2.IsSuccessStatusCode)
             throw new InvalidOperationException($"GetCredentialType failed (status {(int)resp2.StatusCode}). Body: {body2}");
         using var doc2 = JsonDocument.Parse(body2);
-        if (!doc2.RootElement.TryGetProperty("Credentials", out var credsEl) ||
-            !credsEl.TryGetProperty("FederationRedirectUrl", out var fedUrlEl) ||
-            fedUrlEl.GetString() is not string federationRedirectUrl)
+        string? federationRedirectUrl = null;
+        string? gctFlowToken = null;
+        if (doc2.RootElement.TryGetProperty("FlowToken", out var gctFtEl) && gctFtEl.ValueKind == JsonValueKind.String)
+            gctFlowToken = gctFtEl.GetString();
+        if (doc2.RootElement.TryGetProperty("Credentials", out var credsEl) &&
+            credsEl.ValueKind == JsonValueKind.Object &&
+            credsEl.TryGetProperty("FederationRedirectUrl", out var fedUrlEl) &&
+            fedUrlEl.ValueKind == JsonValueKind.String)
+            federationRedirectUrl = fedUrlEl.GetString();
+        string? finalLoc = null;
+        int wsFedHops = 0;
+        if (string.IsNullOrEmpty(federationRedirectUrl))
         {
-            // Not a federated account -> would need the standard AAD password-post flow instead (not implemented here).
-            throw new InvalidOperationException(
-                "This account is NOT federated to an on-prem ADFS (no FederationRedirectUrl returned). " +
-                "The OutlookAdfsLoginClient only implements the ADFS-federated path. Body: " + body2);
+            // Domain is MANAGED (cloud auth, e.g. password hash sync): no ADFS hop exists. AAD checks the password itself.
+            Log("    NOT federated (no FederationRedirectUrl) -> managed/cloud domain. Using direct AAD password login instead of ADFS.");
+            finalLoc = await ManagedPasswordLoginAsync(email, password, cfg1, gctFlowToken ?? sFT, sCtx, sessionId, authorizeUrl);
         }
+        else
+        {
         Log($"    Federated. ADFS redirect: {federationRedirectUrl[..Math.Min(90, federationRedirectUrl.Length)]}...");
 
         Log("=== STEP 3: GET ADFS login page ===");
@@ -328,8 +407,6 @@ public sealed class OutlookAdfsLoginClient : IDisposable
         var currentFields = new Dictionary<string, string> { ["wa"] = wa, ["wresult"] = wresult };
         if (!string.IsNullOrEmpty(wctx)) currentFields["wctx"] = wctx;
         string[] wsFedFieldNames = { "wa", "wresult", "wctx" };
-        string? finalLoc = null;
-        int wsFedHops = 0;
         while (wsFedHops < 5)
         {
             wsFedHops++;
@@ -464,6 +541,7 @@ public sealed class OutlookAdfsLoginClient : IDisposable
             }
             Log($"    (WS-Fed post-back hop {wsFedHops}: got another interrupt page, following urlPost -> {currentPostUrl[..Math.Min(90, currentPostUrl.Length)]}...)");
         }
+        } // end of federated (ADFS) branch
         if (string.IsNullOrEmpty(finalLoc) || !finalLoc.Contains('#'))
             throw new InvalidOperationException($"WS-Federation post-back never produced a redirect to outlook.live.com with a code fragment (after {wsFedHops} hop(s)). Last Location: {finalLoc}");
 
