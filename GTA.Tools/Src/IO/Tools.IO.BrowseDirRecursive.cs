@@ -30,6 +30,12 @@ namespace GTA.Tools
                          "Directories are always shown regardless of this filter. " +
                          "Defaults to '*' (show all files).",
             required: false)]
+        [Parameter(index: 3, name: "exclude_hidden_dirs",
+            type: "boolean",
+            description: "If true (default), hide every sub-folder whose name starts with a dot (e.g. '.git', '.vs', " +
+                         "'.idea') and everything inside it. Set false to show them. " +
+                         "The root 'path' itself is never hidden.",
+            required: false)]
         public static object BrowseDirRecursive(JsonObject input)
         {
             string? err = ToolsIOHelpers.ResolveExistingDir(input, "path", out string root);
@@ -46,6 +52,7 @@ namespace GTA.Tools
             }
 
             string filter = input["filter"]?.GetValue<string>() ?? "*";
+            bool excludeHidden = ToolsIOHelpers.GetOptionalBool(input, "exclude_hidden_dirs", true);
 
             GlobFilter? glob = GlobFilter.TryParse(filter, out string? globErr);
             if (glob == null) return "Error: " + globErr;
@@ -57,7 +64,7 @@ namespace GTA.Tools
 
             try
             {
-                BuildTree(root, root, "", 1, maxDepth, glob, sb, ref totalDirs, ref totalFiles);
+                BuildTree(root, root, "", 1, maxDepth, excludeHidden, glob, sb, ref totalDirs, ref totalFiles);
             }
             catch (UnauthorizedAccessException) { return $"Error: Access denied while traversing '{root}'."; }
             catch (IOException ex)              { return $"Error: IO error while traversing '{root}': {ex.Message}"; }
@@ -79,6 +86,7 @@ namespace GTA.Tools
             string        indent,
             int           depth,
             int           maxDepth,
+            bool          excludeHidden,
             GlobFilter    glob,
             StringBuilder sb,
             ref int       dirCount,
@@ -96,6 +104,8 @@ namespace GTA.Tools
                 sb.AppendLine($"{indent}[IO error: {ex.Message}]");
                 return;
             }
+            if (excludeHidden)
+                subdirs = Array.FindAll(subdirs, d => !GlobFilter.IsDotDir(d));
 
             string[] files;
             try
@@ -132,7 +142,7 @@ namespace GTA.Tools
                 }
                 else if (maxDepth == 0 || depth < maxDepth)
                 {
-                    BuildTree(root, subdir, childIndent, depth + 1, maxDepth, glob, sb,
+                    BuildTree(root, subdir, childIndent, depth + 1, maxDepth, excludeHidden, glob, sb,
                               ref dirCount, ref fileCount);
                 }
                 else

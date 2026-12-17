@@ -554,6 +554,8 @@ public partial class LlmChatWindow
         RefreshSidebarBadge(session);
 
         ConversationPersistence.SaveSession(session);
+
+        NotifyTaskFinished(session, wasCancelled, hadError);
     }
 
     /// <summary>Creates a brand-new, completely ORDINARY chat session that runs ONE "Prompt" unit's own conversation</summary>

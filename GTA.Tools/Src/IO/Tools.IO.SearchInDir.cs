@@ -71,6 +71,11 @@ namespace GTA.Tools
             type: "integer",
             description: "Matching lines longer than this are truncated with '…'. Defaults to 300 characters.",
             required: false)]
+        [Parameter(index: 9, name: "exclude_hidden_dirs",
+            type: "boolean",
+            description: "If true (default), skip every sub-folder whose name starts with a dot (e.g. '.git', '.vs', " +
+                         "'.idea') and everything inside them. Set false to include them. Ignored in single-file mode.",
+            required: false)]
         public static object SearchInDir(JsonObject input)
         {
             // The model sometimes uses grep-style parameter names. Accept them instead of failing.
@@ -151,15 +156,44 @@ namespace GTA.Tools
             return patternAliasUsed && (q.StartsWith('^') || q.EndsWith('$'));
         }
 
+        /// <summary>Walks up from a non-existing path to the nearest existing directory. Null if none (e.g. bad drive).</summary>
+        private static string? FindExistingParentDir(string path)
+        {
+            try
+            {
+                string? current = Path.GetDirectoryName(path.TrimEnd('\\', '/'));
+                while (!string.IsNullOrEmpty(current))
+                {
+                    if (Directory.Exists(current)) return current;
+                    current = Path.GetDirectoryName(current);
+                }
+            }
+            catch (Exception) { /* invalid path chars etc. */ }
+            return null;
+        }
+
         private static object SearchInDirCore(JsonObject input)
         {
             // 'path' may be a directory (search all files in it) or a single file (search just that file).
+            // 1) existing file  -> search just that file
+            // 2) existing dir   -> search that dir
+            // 3) neither exists -> walk UP to the nearest existing parent folder and search there (with a NOTE).
             string? rawPath = input["path"]?.GetValue<string>();
             string? filePath = null;
             string dirPath = string.Empty;
-            if (!string.IsNullOrWhiteSpace(rawPath) && File.Exists(ToolsIOHelpers.CleanPath(rawPath)))
+            string fallbackNote = string.Empty;
+            string? cleanedRaw = string.IsNullOrWhiteSpace(rawPath) ? null : ToolsIOHelpers.CleanPath(rawPath);
+            if (cleanedRaw != null && File.Exists(cleanedRaw))
             {
-                filePath = ToolsIOHelpers.CleanPath(rawPath);
+                filePath = cleanedRaw;
+            }
+            else if (cleanedRaw != null && !Directory.Exists(cleanedRaw))
+            {
+                string? parent = FindExistingParentDir(cleanedRaw);
+                if (parent == null)
+                    return $"Error: Directory not found at '{cleanedRaw}' (no existing parent folder either).";
+                dirPath = parent;
+                fallbackNote = $"NOTE: '{cleanedRaw}' does not exist. Searched the nearest existing parent folder '{parent}' instead.\n";
             }
             else
             {
@@ -173,6 +207,7 @@ namespace GTA.Tools
 
             string filter    = input["filter"]?.GetValue<string>()     ?? "*";
             bool   recursive = ToolsIOHelpers.GetOptionalBool(input, "recursive", true);
+            bool   excludeHidden = ToolsIOHelpers.GetOptionalBool(input, "exclude_hidden_dirs", true);
             bool   useRegex  = ToolsIOHelpers.GetOptionalBool(input, "use_regex", false);
             bool   matchCase = ToolsIOHelpers.GetOptionalBool(input, "match_case", false);
 
@@ -187,7 +222,7 @@ namespace GTA.Tools
 
             // A broken regex (e.g. an unescaped '(') is repaired or searched as plain text, with a NOTE — see SearchPattern.
             Regex regex = SearchPattern.Build(query, useRegex, matchCase, wholeWord: false, out string? patternNote);
-            string noteLine = patternNote == null ? string.Empty : patternNote + "\n";
+            string noteLine = fallbackNote + (patternNote == null ? string.Empty : patternNote + "\n");
             string? noMatchHint = SearchPattern.NoMatchHint(query, useRegex);
 
             // 'path' points to a FILE: search just that file (see SearchSingleFile).
@@ -208,12 +243,12 @@ namespace GTA.Tools
             int scanned;
             try
             {
-                files = GlobFilter.EnumerateFiles(dirPath, glob, recursive, 0, skippedDirs, out scanned);
+                files = GlobFilter.EnumerateFiles(dirPath, glob, recursive, 0, excludeHidden, skippedDirs, out scanned);
             }
             catch (Exception ex) { return $"Error: Unexpected error while enumerating '{dirPath}': {ex.Message}"; }
 
             if (files.Count == 0)
-                return $"No files found in '{dirPath}' matching filter '{filter}' " +
+                return noteLine + $"No files found in '{dirPath}' matching filter '{filter}' " +
                        $"(understood as: {glob.Describe()}; {scanned} file(s) scanned" +
                        (recursive ? ", sub-directories included" : ", top folder only") + "). " +
                        GlobFilter.SupportedSyntax;
@@ -394,10 +429,10 @@ namespace GTA.Tools
             }
 
             if (matchCount == 0)
-                return $"No matches found for \"{query}\" in file '{file}' ({lineNo} line(s), {encName}).";
+                return $"No matches found for \"{query}\" in file '{Path.GetFileName(file)}' ({lineNo} line(s), {encName}).";
 
             var sb = new StringBuilder();
-            sb.Append($"Found {matchCount} match(es) in file '{file}' for \"{query}\" ({lineNo} line(s), {encName}):\n\n");
+            sb.Append($"Found {matchCount} match(es) in file '{Path.GetFileName(file)}' for \"{query}\" ({lineNo} line(s), {encName}):\n\n");
             foreach (var (idx, lineText) in hits)
             {
                 string t = lineText.Trim();

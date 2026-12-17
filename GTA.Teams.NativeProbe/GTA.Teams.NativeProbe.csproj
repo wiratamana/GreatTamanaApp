@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Headless test of the native (no web view) Teams client. See GTA.App.Teams\Ui\Meeting\NATIVE.md.
+    Run: build it, then start GTA.Teams.NativeProbe.exe with one optional number (seconds to wait for pushes, default 25).
+    Needs Config\init.ini (Teams account) next to the exe: the post-build step copies it from GTA.App\Config when it exists.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GTA.Tools.Impl\GTA.Tools.Impl.csproj" />
+    <ProjectReference Include="..\GTA.Core\GTA.Core.csproj" />
+  </ItemGroup>
+
+  <Target Name="CopyProbeConfig" AfterTargets="Build">
+    <!-- The init.ini the app really uses (with the Teams account) is the one in its build folder. Never overwrites an existing one. -->
+    <PropertyGroup>
+      <_AppIni>$(MSBuildThisFileDirectory)..\GTA.App\bin\$(Configuration)\net10.0\win-x64\Config\init.ini</_AppIni>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_AppIni)" DestinationFolder="$(OutDir)Config" SkipUnchangedFiles="true" ContinueOnError="true"
+          Condition="Exists('$(_AppIni)') And !Exists('$(OutDir)Config\init.ini')" />
+  </Target>
+
+</Project>

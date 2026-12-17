@@ -151,6 +151,7 @@ public sealed partial class TeamsSessionClient
             Id = Str(raw, "id"),
             TimeUtc = time.ToUniversalTime(),
             Text = HtmlToPlainText(html),
+            Html = html,
         };
 
         string from = Str(raw, "from"); // ".../contacts/8:orgid:{oid}"
@@ -164,6 +165,7 @@ public sealed partial class TeamsSessionClient
         {
             if (props.TryGetProperty("deletetime", out _) && msg.Text.Length == 0) return null; // deleted message
             ReadFiles(props, msg);
+            ReadReactions(props, msg);
         }
 
         // A message with no text and no file has nothing to show (reactions, empty edits).
@@ -192,6 +194,55 @@ public sealed partial class TeamsSessionClient
         catch (JsonException)
         {
             // Unknown format: the message text is still useful without the file list.
+        }
+    }
+
+    /// <summary>"properties.emotions" is a JSON array (sometimes a string that holds the array): [{"key":"like","users":[{"mri":"8:orgid:..."}]}].</summary>
+    private static void ReadReactions(JsonElement props, TeamsMessage msg)
+    {
+        try
+        {
+            if (!props.TryGetProperty("emotions", out var emotions)) return;
+
+            JsonDocument? owned = null;
+            try
+            {
+                JsonElement arr = emotions;
+                if (emotions.ValueKind == JsonValueKind.String)
+                {
+                    string s = emotions.GetString() ?? "";
+                    if (s.Length < 3) return;
+                    owned = JsonDocument.Parse(s);
+                    arr = owned.RootElement;
+                }
+
+                if (arr.ValueKind != JsonValueKind.Array) return;
+                foreach (var e in arr.EnumerateArray())
+                {
+                    string key = Str(e, "key");
+                    if (key.Length == 0) continue;
+                    var reaction = new TeamsReaction { Key = key };
+                    if (e.TryGetProperty("users", out var users) && users.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var u in users.EnumerateArray())
+                        {
+                            string mri = Str(u, "mri");
+                            if (mri.StartsWith("8:orgid:", StringComparison.OrdinalIgnoreCase)) mri = mri["8:orgid:".Length..];
+                            reaction.UserIds.Add(mri);
+                        }
+                    }
+
+                    if (reaction.UserIds.Count > 0) msg.Reactions.Add(reaction);
+                }
+            }
+            finally
+            {
+                owned?.Dispose();
+            }
+        }
+        catch (JsonException)
+        {
+            // Unknown format: the message is still shown without reactions.
         }
     }
 

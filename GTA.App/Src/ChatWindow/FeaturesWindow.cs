@@ -109,6 +109,53 @@ public sealed class FeaturesWindow : Window
             "A lower trigger clears more often (each time costs one cache re-write). Keep it BELOW the context shrink trigger, " +
             "or the shrink will empty the context before old results are cleared."));
 
+        // ── VPN-aware network ──
+        root.Children.Add(Divider());
+        var vpn = MakeCheck("🔒  VPN-aware network (GlobalProtect)", FeatureFlags.VpnAwareProxyEnabled);
+        var vpnInfo = new TextBlock
+        {
+            FontSize     = 11.5,
+            Foreground   = LlmChatWindow.ColText,
+            TextWrapping = TextWrapping.Wrap,
+            Margin       = new Thickness(26, 2, 0, 2),
+            Text         = "Checking ...",
+        };
+        void RefreshVpnInfo()
+        {
+            vpnInfo.Text = "Checking ...";
+            System.Threading.Tasks.Task.Run(SystemProxy.DescribeRoute).ContinueWith(
+                t => Avalonia.Threading.Dispatcher.UIThread.Post(() => vpnInfo.Text = t.Result),
+                System.Threading.Tasks.TaskContinuationOptions.OnlyOnRanToCompletion);
+        }
+        vpn.IsCheckedChanged += (_, _) =>
+        {
+            FeatureFlags.VpnAwareProxyEnabled = vpn.IsChecked == true;
+            Persist("VPN-aware network");
+            RefreshVpnInfo();
+        };
+        root.Children.Add(vpn);
+        root.Children.Add(Muted(
+            "Passive: the app only looks at the Windows network adapters. When GlobalProtect (or another VPN) is connected, it checks " +
+            "whether the Windows proxy can be reached. If YES, everything goes through the proxy as usual. If NO, everything that needs internet " +
+            "(Claude / GPT / Gemini calls, Box, Jira, Teams, Outlook, git, cmd, python, dotnet ...) connects directly and the VPN tunnel carries it. " +
+            "It follows connect / disconnect of the VPN by itself within a few seconds.\n" +
+            "OFF = old behaviour: always the Windows proxy, whatever the VPN does. Without a VPN this switch changes nothing."));
+        root.Children.Add(vpnInfo);
+        var vpnRecheck = new Button
+        {
+            Content             = "Check now",
+            FontSize            = 11,
+            Padding             = new Thickness(10, 4, 10, 4),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin              = new Thickness(26, 2, 0, 2),
+        };
+        UiTheme.StyleButton(vpnRecheck, LlmChatWindow.BgAiBubble, LlmChatWindow.ColText);
+        vpnRecheck.Click += (_, _) => RefreshVpnInfo();
+        root.Children.Add(vpnRecheck);
+        root.Children.Add(Warn(
+            "Not tested on a live GlobalProtect connection yet. A command that is already running keeps the network setting it started with."));
+        RefreshVpnInfo();
+
         _status = new TextBlock { FontSize = 11, Foreground = LlmChatWindow.ColMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
         root.Children.Add(_status);
 

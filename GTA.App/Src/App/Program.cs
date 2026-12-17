@@ -11,6 +11,7 @@ using GTA.Core;
 namespace GTA.App;
 
 // Custom args (stripped before Avalonia sees them): --screenshot-dir <path> / -sd <path>
+// Teams plug-in args (read by GTA.App.Teams from the command line): --join-meeting "<yyyy-MM-dd HH:mm | HH:mm | https link>" and --meeting-debug
 internal static class Program
 {
     [STAThread]

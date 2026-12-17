@@ -18,16 +18,12 @@ namespace GTA.App.Teams;
 internal sealed class ToastHost
 {
     private const int MaxInWindow = 3;
-    private const double CardWidth = 360;
-    private const double DesktopMargin = 12;   // transparent space around the card (room for the shadow)
-    private const double ScreenGap = 16;       // gap to the screen border
-
+    
     private readonly Window _owner;
     private readonly TeamsHub _hub;
     private readonly Panel _overlay;
 
     private readonly List<Border> _inWindow = new();
-    private readonly List<DesktopToast> _desktop = new();
     private readonly List<Action> _closers = new();
     private bool _closed;
 
@@ -125,185 +121,42 @@ internal sealed class ToastHost
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(DurationSeconds) };
         timer.Tick += (_, _) => Dismiss();
         timer.Start();
+
+        // Mouse over the card: keep it open. Mouse leaves: the normal time starts again.
+        card.PointerEntered += (_, _) => timer.Stop();
+        card.PointerExited += (_, _) => { if (!done) { timer.Stop(); timer.Start(); } };
     }
 
     // ── Desktop toast window ─────────────────────────────────────────────────
+    // Uses the ONE toast stack of the app (DesktopToastStack), so Teams toasts and LLM chat toasts never cover each other.
 
     private void ShowOnDesktop(string title, string text, Action? onClick)
     {
-        DesktopToast? toast = null;
-        DispatcherTimer? timer = null;
         Action? closer = null;
         bool done = false;
 
-        void Dismiss()
+        void Cleanup()
         {
-            if (done) return;
             done = true;
-            timer?.Stop();
             if (closer != null) _closers.Remove(closer);
-            if (toast == null) return;
-            _desktop.Remove(toast);
-            try { toast.Close(); } catch { }
-            LayoutDesktop();
         }
 
-        void Click()
+        closer = DesktopToastStack.Show("Teams", title, text, ToastKind.Message, ToastCard.InitialOf(title), DurationSeconds, () =>
         {
-            Dismiss();
+            Cleanup();
             try { onClick?.Invoke(); } catch { }
-        }
+        });
 
-        Border card = BuildCard(title, text, Dismiss, Click);
-        toast = new DesktopToast(card, DesktopMargin, CardWidth);
-        _desktop.Add(toast);
-        toast.Opened += (_, _) => LayoutDesktop();
-        toast.Closed += (_, _) =>
-        {
-            if (done) return;
-            done = true;
-            timer?.Stop();
-            if (closer != null) _closers.Remove(closer);
-            _desktop.Remove(toast);
-            LayoutDesktop();
-        };
-
-        closer = () => { done = true; timer?.Stop(); _desktop.Remove(toast); try { toast.Close(); } catch { } };
-        _closers.Add(closer);
-
-        LayoutDesktop(); // first guess before the window is shown (avoids a jump)
-        toast.Show();
-
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(DurationSeconds) };
-        timer.Tick += (_, _) => Dismiss();
-        timer.Start();
-    }
-
-    /// <summary>Stacks all toast windows upward from the bottom-right corner of the primary screen's work area.</summary>
-    private void LayoutDesktop()
-    {
-        try
-        {
-            Screen? screen = _owner.Screens?.Primary;
-            if (screen == null) return;
-
-            double scale = screen.Scaling <= 0 ? 1.0 : screen.Scaling;
-            PixelRect wa = screen.WorkingArea;
-            double bottom = wa.Bottom - ScreenGap * scale;
-
-            // Oldest toast at the bottom, newer ones above it.
-            foreach (DesktopToast t in _desktop)
-            {
-                double heightDip = t.Bounds.Height > 1 ? t.Bounds.Height : 108;
-                double widthDip = CardWidth + DesktopMargin * 2;
-                int x = (int)Math.Round(wa.Right - ScreenGap * scale - widthDip * scale);
-                int y = (int)Math.Round(bottom - heightDip * scale);
-                t.Position = new PixelPoint(x, y);
-                bottom = y - 4 * scale;
-            }
-        }
-        catch
-        {
-            // positioning is best effort
-        }
+        // Closing from CloseAll()
+        Action inner = closer;
+        Action wrapped = () => { if (done) return; Cleanup(); inner(); };
+        closer = wrapped;
+        if (_closers.Count > 40) _closers.RemoveRange(0, _closers.Count - 40); // toasts closed by timer / X leave a harmless stale entry
+        _closers.Add(wrapped);
     }
 
     // ── Card ─────────────────────────────────────────────────────────────────
 
     private static Border BuildCard(string title, string text, Action close, Action click)
-    {
-        Button closeBtn = TeamsTheme.GhostButton("✕", "Dismiss", 11, new Thickness(7, 3));
-        closeBtn.VerticalAlignment = VerticalAlignment.Top;
-        closeBtn.Click += (_, e) => { e.Handled = true; close(); };
-
-        var bar = new Border
-        {
-            Width = 4,
-            Background = TeamsTheme.Accent,
-            CornerRadius = new CornerRadius(12, 0, 0, 12),
-        };
-
-        var titleBlock = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(title) ? "Teams" : title,
-            FontSize = 13,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = TeamsTheme.Text,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-        };
-        var textBlock = new TextBlock
-        {
-            Text = text,
-            FontSize = 12,
-            Foreground = TeamsTheme.Muted,
-            TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 2,
-            IsVisible = !string.IsNullOrWhiteSpace(text),
-        };
-        var textStack = new StackPanel { Spacing = 3, Margin = new Thickness(12, 10, 4, 10) };
-        textStack.Children.Add(titleBlock);
-        textStack.Children.Add(textBlock);
-
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        Grid.SetColumn(bar, 0);
-        Grid.SetColumn(textStack, 1);
-        Grid.SetColumn(closeBtn, 2);
-        closeBtn.Margin = new Thickness(0, 6, 6, 0);
-        grid.Children.Add(bar);
-        grid.Children.Add(textStack);
-        grid.Children.Add(closeBtn);
-
-        var card = new Border
-        {
-            Width = CardWidth,
-            Background = TeamsTheme.BgCard,
-            BorderBrush = TeamsTheme.Divider,
-            BorderThickness = new Thickness(1),
-            CornerRadius = TeamsTheme.RadiusCard,
-            ClipToBounds = true,
-            Cursor = new Cursor(StandardCursorType.Hand),
-            BoxShadow = new BoxShadows(new BoxShadow
-            {
-                OffsetX = 0,
-                OffsetY = 6,
-                Blur = 18,
-                Color = Color.FromArgb(120, 0, 0, 0),
-            }),
-            Child = grid,
-        };
-
-        card.PointerPressed += (_, e) =>
-        {
-            if (closeBtn.IsPointerOver) return;
-            if (e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
-            {
-                e.Handled = true;
-                click();
-            }
-        };
-        return card;
-    }
-
-    /// <summary>Borderless, topmost, non-focus-stealing window that only shows one card.</summary>
-    private sealed class DesktopToast : Window
-    {
-        public DesktopToast(Border card, double margin, double cardWidth)
-        {
-            SystemDecorations = SystemDecorations.None;
-            Topmost = true;
-            ShowInTaskbar = false;
-            ShowActivated = false;
-            CanResize = false;
-            Focusable = false;
-            Width = cardWidth + margin * 2;
-            SizeToContent = SizeToContent.Height;
-            Background = Brushes.Transparent;
-            TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            Title = "Teams notification";
-            Content = new Border { Margin = new Thickness(margin), Background = Brushes.Transparent, Child = card };
-        }
-    }
+        => ToastCard.Build("Teams", title, text, ToastKind.Message, ToastCard.InitialOf(title), close, click);
 }

@@ -14,6 +14,7 @@ namespace GTA.Tools
                          "Similar to List.InsertRange(index, items). " +
                          "Use index 0 to insert before the first line. " +
                          "Use index equal to the current line count to append after the last line. " +
+                         "If 'contents' is omitted or empty and the index is valid, one blank line is inserted. " +
                          "On success the result is only the string \"success\" — the inserted content is NOT echoed " +
                          "back. Use read_line if you need to see the result. " +
                          "Line numbers are 0-based (the first line of the file is index 0).")]
@@ -23,8 +24,9 @@ namespace GTA.Tools
             required: true)]
         [Parameter(index: 1, name: "contents",
             type: "string",
-            description: "The line(s) to insert, separated by '\\n'. Each segment becomes one new line in the file.",
-            required: true)]
+            description: "Optional. The line(s) to insert, separated by '\\n'. Each segment becomes one new line in the file. " +
+                         "If omitted or empty, one blank line is inserted.",
+            required: false)]
         [Parameter(index: 2, name: "line_index",
             type: "integer",
             description: "0-based index at which to insert the new line(s). " +
@@ -44,9 +46,8 @@ namespace GTA.Tools
             err = ToolsIOHelpers.ReadLines(path, out System.Collections.Generic.List<string> lines, out bool hadTrailingNewline);
             if (err != null) return err;
 
-            string? raw = input["contents"]?.GetValue<string>();
-            if (raw == null)
-                return "Error: 'contents' parameter is missing.";
+            // 'contents' is optional: missing or empty = insert one blank line.
+            string raw = input["contents"]?.GetValue<string>() ?? string.Empty;
 
             string[] newLines = raw.Split('\n');
             for (int i = 0; i < newLines.Length; i++)
@@ -55,9 +56,6 @@ namespace GTA.Tools
             bool preserveTrailing = ToolsIOHelpers.GetOptionalBool(input, "preserve_trailing_newline", false);
             if (!preserveTrailing && newLines.Length > 0 && newLines[newLines.Length - 1] == string.Empty)
                 newLines = newLines[..^1];
-
-            if (newLines.Length == 0)
-                return "Error: 'contents' is empty — no lines to insert.";
 
             JsonNode? idxNode = input["line_index"];
             if (idxNode == null) return "Error: 'line_index' parameter is missing.";
@@ -71,6 +69,10 @@ namespace GTA.Tools
             if (index > lines.Count)
                 return $"Error: 'line_index' ({index}) is out of range. " +
                        $"File has {lines.Count} line(s), valid insert range is 0 – {lines.Count}.";
+
+            // Empty contents with a valid index = insert one blank line.
+            if (newLines.Length == 0)
+                newLines = new[] { string.Empty };
 
             lines.InsertRange(index, newLines);
 

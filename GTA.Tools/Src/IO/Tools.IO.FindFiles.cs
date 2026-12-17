@@ -11,7 +11,8 @@ namespace GTA.Tools
         [ToolTag("directory")]
         [ToolInfo(
             name: "find_files",
-            description: "Find files matching a glob pattern and return a flat sorted list of absolute paths. " +
+            description: "Find files matching a glob pattern and return a flat sorted list of paths RELATIVE to 'path' " +
+                         "(to save tokens; join with 'path' to get the absolute path). " +
                          "Like 'dir /s /b *.cs' or 'find . -name \"*.log\"'. " +
                          "Unlike browse_dir_recursive (visual tree) this returns clean, " +
                          "one-per-line paths that are easy to feed into subsequent tool calls.")]
@@ -35,6 +36,12 @@ namespace GTA.Tools
             description: "Maximum folder depth to traverse. 0 (default) means unlimited. " +
                          "Only meaningful when recursive=true.",
             required: false)]
+        [Parameter(index: 4, name: "exclude_hidden_dirs",
+            type: "boolean",
+            description: "If true (default), skip every sub-folder whose name starts with a dot (e.g. '.git', '.vs', " +
+                         "'.idea') and everything inside them. Set false to include them. " +
+                         "The root 'path' itself is never skipped.",
+            required: false)]
         public static object FindFiles(JsonObject input)
         {
             string? err = ToolsIOHelpers.ResolveExistingDir(input, "path", out string root);
@@ -45,6 +52,7 @@ namespace GTA.Tools
                 return "Error: 'pattern' parameter is missing or empty.";
 
             bool recursive = ToolsIOHelpers.GetOptionalBool(input, "recursive", true);
+            bool excludeHidden = ToolsIOHelpers.GetOptionalBool(input, "exclude_hidden_dirs", true);
 
             int maxDepth = 0;
             JsonNode? depthNode = input["max_depth"];
@@ -65,7 +73,7 @@ namespace GTA.Tools
                 var skippedDirs = new List<string>();
                 int effectiveDepth = !recursive ? 1 : maxDepth;
                 List<string> results = GlobFilter.EnumerateFiles(
-                    root, glob, recursive: effectiveDepth != 1, effectiveDepth, skippedDirs, out int scanned);
+                    root, glob, recursive: effectiveDepth != 1, effectiveDepth, excludeHidden, skippedDirs, out int scanned);
 
                 if (results.Count == 0 && skippedDirs.Count == 0)
                     return $"No files matching '{pattern}' found under '{root}'" +
@@ -76,10 +84,11 @@ namespace GTA.Tools
                 var sb = new StringBuilder();
                 if (results.Count > 0)
                 {
-                    sb.AppendLine($"Found {results.Count} file(s) matching '{pattern}' under '{root}':");
+                    sb.AppendLine($"Found {results.Count} file(s) matching '{pattern}' under '{root}' " +
+                                  "(paths below are relative to that root):");
                     sb.AppendLine();
                     foreach (string f in results)
-                        sb.AppendLine(f);
+                        sb.AppendLine(Path.GetRelativePath(root, f));
                 }
                 else
                 {

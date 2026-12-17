@@ -31,6 +31,9 @@ public class App : Application
             // ⚙ Settings switches (context_shrink, Workers). Before the window: it reads them while it builds the tool list.
             FeatureFlags.Load();
 
+            // VPN-aware network (⚙ Settings switch): passive GlobalProtect / VPN detection + proxy-or-direct routing for ALL clients.
+            SystemProxy.InstallAsProcessDefault();
+
             var window = new LlmChatWindow();
             desktop.MainWindow = window;
 

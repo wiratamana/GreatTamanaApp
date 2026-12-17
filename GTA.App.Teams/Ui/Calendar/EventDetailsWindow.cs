@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -59,11 +59,69 @@ internal sealed class EventDetailsWindow : Window
         if (ev.Sensitivity.Length > 0 && ev.Sensitivity != "normal") chips.Children.Add(Chip(ev.Sensitivity, TeamsTheme.Muted));
         stack.Children.Add(chips);
 
-        var close = TeamsTheme.PrimaryButton("Close");
-        close.HorizontalAlignment = HorizontalAlignment.Right;
-        close.Margin = new Thickness(0, 6, 0, 0);
+        var buttons = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 8,
+            LineSpacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+
+        if (ev.CanJoin)
+        {
+            string joinUrl = ev.JoinUrl;
+            var copy = TeamsTheme.SecondaryButton("Copy link");
+            copy.Click += async (_, _) =>
+            {
+                try
+                {
+                    var clipboard = Clipboard;
+                    if (clipboard != null) await clipboard.SetTextAsync(joinUrl);
+                    copy.Content = "Copied";
+                }
+                catch
+                {
+                    // clipboard busy
+                }
+            };
+            string subject = ev.Subject;
+
+            // Button 1: the real meeting (sound, camera, screen share) in the embedded Teams web client.
+            var join = TeamsTheme.PrimaryButton("Join with web view");
+            ToolTip.SetTip(join, "Joins the meeting with sound and video, in an embedded Teams web page (uses about 1 GB of memory).");
+            join.Click += (_, _) =>
+            {
+                MeetingWindow.Join(subject, joinUrl);
+                Close();
+            };
+
+            // Button 2: no web view. Text only today: it does NOT join the call (the native media part is not built yet, see NATIVE.md).
+            var joinNative = TeamsTheme.SecondaryButton("Join without web view");
+            if (NativeMeetingWindow.CanOpen(joinUrl))
+            {
+                ToolTip.SetTip(joinNative, "No web view, very low memory. TEXT ONLY: follow and answer the meeting chat. No sound, no video, you are not in the call.");
+                joinNative.Click += (_, _) =>
+                {
+                    NativeMeetingWindow.Open(subject, joinUrl);
+                    Close();
+                };
+            }
+            else
+            {
+                joinNative.IsEnabled = false;
+                ToolTip.SetTip(joinNative, "This event has no meeting chat link that can be used without the web view.");
+            }
+
+            buttons.Children.Add(copy);
+            buttons.Children.Add(joinNative);
+            buttons.Children.Add(join);
+        }
+
+        var close = TeamsTheme.SecondaryButton("Close");
         close.Click += (_, _) => Close();
-        stack.Children.Add(close);
+        buttons.Children.Add(close);
+        stack.Children.Add(buttons);
 
         Content = stack;
         KeyDown += (_, e) =>

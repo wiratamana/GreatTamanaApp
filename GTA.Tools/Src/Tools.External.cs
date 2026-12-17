@@ -55,6 +55,8 @@ namespace GTA.Tools
                          "warning that it was too large — run the command again with less output. " +
                          "This only happens for genuinely huge output " +
                          "(verbose builds, big dumps, etc.), never a tool malfunction. " +
+                         "OUTPUT FOLDING: 3 or more identical consecutive output lines are folded into one line " +
+                         "ending with ' [xN]' (N = how many times it was printed). " +
                          "FORBIDDEN POWERSHELL OPTIONS (hard-blocked by this tool — the command is NOT run and an " +
                          "error comes back): (1) -EncodedCommand / -enc / -ec / -e, (2) -WindowStyle Hidden, " +
                          "(3) -ExecutionPolicy Bypass / Unrestricted (also Set-ExecutionPolicy Bypass). The company " +
@@ -336,9 +338,12 @@ namespace GTA.Tools
                     "this command is just slow (e.g. a big build), not stuck.";
             }
 
-            string result = string.IsNullOrWhiteSpace(r.Stderr)
-                ? r.Stdout
-                : $"STDOUT:\n{r.Stdout}\nSTDERR:\n{r.Stderr}";
+            // Fold runs of identical consecutive lines ("line [x5]") to save tokens.
+            string stdout = FoldRepeatedLines(r.Stdout);
+            string stderr = FoldRepeatedLines(r.Stderr);
+            string result = string.IsNullOrWhiteSpace(stderr)
+                ? stdout
+                : $"STDOUT:\n{stdout}\nSTDERR:\n{stderr}";
 
             // Non-zero exit code is appended and logged: empty output alone cannot show a killed/blocked command.
             string exitNote = "";
@@ -367,6 +372,49 @@ namespace GTA.Tools
                    "afterwards). Run it again with -Encoding UTF8 (Get-Content file.txt -Encoding UTF8; " +
                    "Select-String -Path file.txt -Pattern x -Encoding UTF8), or read the file with 'type file.txt', 'findstr', " +
                    "or the read_file / search_line tools.";
+        }
+
+        /// <summary>
+        /// Saves tokens: folds a run of 3 or more IDENTICAL consecutive lines into the first line plus " [xN]".
+        /// Only consecutive lines are folded (never reordered), so the order of the output stays the same.
+        /// Runs of 1 or 2 lines are left alone (folding them saves nothing).
+        /// </summary>
+        internal static string FoldRepeatedLines(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('\n') < 0) return text;
+
+            const int MIN_RUN = 3;
+            string[] lines = text.Split('\n');
+            var sb = new StringBuilder(text.Length);
+            bool folded = false;
+
+            int i = 0;
+            while (i < lines.Length)
+            {
+                string cur = lines[i].TrimEnd('\r');
+                int j = i + 1;
+                // Empty lines are never folded (they are layout, not noise).
+                if (cur.Length > 0)
+                    while (j < lines.Length && lines[j].TrimEnd('\r') == cur) j++;
+
+                int run = j - i;
+                if (run >= MIN_RUN)
+                {
+                    sb.Append(cur).Append(" [x").Append(run).Append(']');
+                    if (lines[j - 1].EndsWith('\r')) sb.Append('\r');
+                    folded = true;
+                    if (j < lines.Length) sb.Append('\n');
+                    i = j;
+                }
+                else
+                {
+                    sb.Append(lines[i]);
+                    if (i < lines.Length - 1) sb.Append('\n');
+                    i++;
+                }
+            }
+
+            return folded ? sb.ToString() : text;
         }
 
         internal static string ApplyOutputTokenBudget(string fullResult)

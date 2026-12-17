@@ -190,6 +190,7 @@ internal static class CalendarVisuals
         };
         ToolTip.SetTip(pill, $"{pe.Event.Subject}\n{WhenText(pe.Event)}" +
                              (pe.Event.Location.Length > 0 ? $"\n{pe.Event.Location}" : "") +
+                             (pe.Event.CanJoin ? "\n📹 Online meeting (open to join)" : "") +
                              $"\n{PersonName(pe.Person)}");
         return pill;
     }

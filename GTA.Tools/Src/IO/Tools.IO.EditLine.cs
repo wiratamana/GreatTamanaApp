@@ -12,6 +12,7 @@ namespace GTA.Tools
             name: "edit_line",
             description: "Atomically replace one or more consecutive lines at the given 0-based index with new content. " +
                          "When 'length' is omitted it defaults to 1 (single-line replace, similar to lines[index] = newText). " +
+                         "'length' = 0 is a pure insert before line_index (nothing removed). " +
                          "The replacement may have a different number of lines than the removed range. " +
                          "On success the result is only the string \"success\" — the edited content is NOT echoed " +
                          "back. Use read_line if you need to see the result. " +
@@ -48,7 +49,9 @@ namespace GTA.Tools
             required: true)]
         [Parameter(index: 3, name: "length",
             type: "integer",
-            description: "Number of lines to remove starting at line_index. Must be >= 1. Defaults to 1. " +
+            description: "Number of lines to remove starting at line_index. Must be >= 0. Defaults to 1. " +
+                         "Use 0 for a pure INSERT: nothing is removed, 'contents' is inserted before line_index " +
+                         "(auto-dedup is skipped in this case). " +
                          "If 'length' extends beyond the last line of the file, it is silently clamped to " +
                          "however many lines actually remain (safe to over-estimate). It is NEVER extended if " +
                          "under-estimated, though — if the file has more remaining lines than 'length' accounts " +
@@ -83,8 +86,9 @@ namespace GTA.Tools
                 if (!ToolsIOHelpers.TryGetInt(lenNode, out length))
                     return "Error: 'length' must be a valid integer.";
 
-                if (length < 1)
-                    return $"Error: 'length' must be >= 1, but got {length}.";
+                if (length < 0)
+                    return $"Error: 'length' must be >= 0, but got {length}.";
+                // length == 0 is allowed: pure INSERT before line_index, nothing is removed.
             }
 
             int actualRemove = Math.Min(length, lines.Count - index);
@@ -112,7 +116,9 @@ namespace GTA.Tools
             bool dedupedAfter  = false;
             bool dedupedBefore = false;
 
-            if (newLines.Length > 0)
+            // Auto-dedup only for real replacements. A pure insert (length == 0) is deliberate,
+            // so repeated lines like "}" next to the insert point must be kept.
+            if (newLines.Length > 0 && length > 0)
             {
                 int afterIdx = index + newLines.Length;
                 if (afterIdx < lines.Count &&

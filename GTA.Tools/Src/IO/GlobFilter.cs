@@ -136,23 +136,25 @@ namespace GTA.Tools
         /// <summary>
         /// Collect all files under <paramref name="root"/> that match <paramref name="filter"/>.
         /// <paramref name="maxDepth"/>: 0 = unlimited, 1 = root only, 2 = root + one sub level, ...
+        /// <paramref name="excludeDotDirs"/>: skip every sub-folder whose name starts with '.' (e.g. ".git").
+        /// The root folder itself is never skipped.
         /// Folders that cannot be read are added to <paramref name="skippedDirs"/> (never throws for them).
         /// <paramref name="scanned"/> = how many files were looked at in total (matching or not).
         /// </summary>
         public static List<string> EnumerateFiles(
-            string root, GlobFilter filter, bool recursive, int maxDepth,
+            string root, GlobFilter filter, bool recursive, int maxDepth, bool excludeDotDirs,
             List<string> skippedDirs, out int scanned)
         {
             var results = new List<string>();
             int count   = 0;
-            Walk(root, root, filter, recursive, maxDepth, 1, results, skippedDirs, ref count);
+            Walk(root, root, filter, recursive, maxDepth, 1, excludeDotDirs, results, skippedDirs, ref count);
             scanned = count;
             results.Sort(StringComparer.OrdinalIgnoreCase);
             return results;
         }
 
         private static void Walk(
-            string root, string dir, GlobFilter filter, bool recursive, int maxDepth, int depth,
+            string root, string dir, GlobFilter filter, bool recursive, int maxDepth, int depth, bool excludeDotDirs,
             List<string> results, List<string> skipped, ref int scanned)
         {
             string[] files;
@@ -178,6 +180,9 @@ namespace GTA.Tools
 
             foreach (string sub in subDirs)
             {
+                // Dot folders (.git, .vs, .idea ...) are skipped completely when requested.
+                if (excludeDotDirs && IsDotDir(sub)) continue;
+
                 try
                 {
                     // Junctions / symlinks can loop forever — do not follow them.
@@ -185,9 +190,13 @@ namespace GTA.Tools
                 }
                 catch { skipped.Add(sub); continue; }
 
-                Walk(root, sub, filter, recursive, maxDepth, depth + 1, results, skipped, ref scanned);
+                Walk(root, sub, filter, recursive, maxDepth, depth + 1, excludeDotDirs, results, skipped, ref scanned);
             }
         }
+
+        /// <summary>True when the last segment of the folder path starts with '.' (e.g. ".git").</summary>
+        internal static bool IsDotDir(string dirPath)
+            => Path.GetFileName(dirPath.TrimEnd('\\', '/')).StartsWith('.');
 
         // ── Parsing helpers ─────────────────────────────────────────────────────
 

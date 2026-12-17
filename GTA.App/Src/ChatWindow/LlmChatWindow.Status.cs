@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -731,17 +732,94 @@ public partial class LlmChatWindow
     }
 
 
+    /// <summary>
+    /// Pop-up card when a chat turn is DONE.
+    /// - A STEP of a Task ("Task 1", "Task 2", ...): ALWAYS toasts, one card per step, also when the window is in front.
+    /// - A normal chat: toasts when the window is in the background / minimized, or when the finished chat is not the one on screen.
+    /// - Sub Agent / Worker chats: no toast (their parent chat toasts when it is done).
+    /// </summary>
     private void NotifyTurnFinishedIfWindowInactive(ChatSession session)
     {
-        bool isFocused = IsActive && WindowState != WindowState.Minimized;
-        if (isFocused) return;
+        try
+        {
+            bool failed = session.Runtime.LastTurnHadError;
 
-        string title = "LLM Chat — response ready";
-        string body  = string.IsNullOrWhiteSpace(session.Title)
-            ? "The assistant finished responding."
-            : session.Title;
+            if (session.ParentTaskId != null)
+            {
+                string title0 = session.Title ?? "Task step";
+                int colon = title0.IndexOf(':');
+                string label = colon > 0 ? title0.Substring(0, colon).Trim() : "Task step";   // "Task 1" / "Sub-Task 2"
+                string rest  = colon > 0 ? title0.Substring(colon + 1).Trim() : title0;
+                ChatSession? parentTask = _sessions.FirstOrDefault(x => x.Id == session.ParentTaskId);
+                string body = parentTask != null && !string.IsNullOrWhiteSpace(parentTask.Title)
+                    ? $"{parentTask.Title}\n{rest}"
+                    : rest;
 
-        ToastNotifier.ShowToast(title, body);
+                ToastNotifier.ShowToast(
+                    failed ? $"{label} finished with an error" : $"{label} finished — DONE",
+                    body,
+                    failed ? ToastKind.Error : ToastKind.Success,
+                    () => ShowSessionFromToast(session),
+                    "LLM Task");
+                return;
+            }
+
+            bool isChild = session.ParentSessionId != null &&
+                           !(session.Title ?? string.Empty).StartsWith(GeminiTitlePrefix, StringComparison.Ordinal);
+            if (isChild) return;
+
+            bool isFocused = IsActive && WindowState != WindowState.Minimized;
+            if (isFocused && ReferenceEquals(session, _current)) return;
+
+            string title = failed ? "Chat finished with an error" : "Chat finished — DONE";
+            string text  = string.IsNullOrWhiteSpace(session.Title)
+                ? (failed ? "The assistant stopped because of an error." : "The assistant finished responding.")
+                : session.Title;
+
+            ToastNotifier.ShowToast(title, text, failed ? ToastKind.Error : ToastKind.Success,
+                () => ShowSessionFromToast(session));
+        }
+        catch (Exception ex)
+        {
+            SessionFileLogger.Log("ToastNotifier", "NotifyTurnFinished failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Pop-up card when a whole Task is DONE (all steps ran), cancelled or failed. Always shown.</summary>
+    private void NotifyTaskFinished(ChatSession session, bool wasCancelled, bool hadError)
+    {
+        try
+        {
+            string title = wasCancelled ? "Task cancelled"
+                         : hadError     ? "Task finished with an error"
+                                        : "Task finished — DONE";
+            ToastKind kind = wasCancelled ? ToastKind.Info : hadError ? ToastKind.Error : ToastKind.Success;
+            string body = string.IsNullOrWhiteSpace(session.Title) ? "Task" : session.Title;
+
+            ToastNotifier.ShowToast(title, body, kind, () => ShowSessionFromToast(session), "LLM Task");
+        }
+        catch (Exception ex)
+        {
+            SessionFileLogger.Log("ToastNotifier", "NotifyTaskFinished failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Click on a toast: bring this window to the front and open the chat / Task.</summary>
+    private void ShowSessionFromToast(ChatSession session)
+    {
+        try
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+
+            if (_sidebarRows.TryGetValue(session.Id, out var refs))
+                SwitchSession(session, refs.Item);
+        }
+        catch (Exception ex)
+        {
+            SessionFileLogger.Log("ToastNotifier", "ShowSessionFromToast failed: " + ex.Message);
+        }
     }
 
     public void ScrollToBottom() => _messagesScroll.ScrollToEnd();

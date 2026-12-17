@@ -12,5 +12,11 @@ public sealed class TeamsPlugin : IAppSubWindowPlugin
     public string ButtonText => "💬 Teams";
     public string ToolTipText => "Open Teams: chats, notifications and calendar";
 
+    public TeamsPlugin()
+    {
+        // "--join-meeting <time or link>" on the command line joins a meeting right after start-up.
+        MeetingAutoJoin.StartIfRequested();
+    }
+
     public Window CreateWindow() => new TeamsWindow();
 }

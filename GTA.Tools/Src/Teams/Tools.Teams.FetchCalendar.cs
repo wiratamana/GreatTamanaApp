@@ -139,6 +139,7 @@ namespace GTA.Tools
             string location = Regex.Replace(e.Location, @"\s+", " ").Trim();
             if (location.Length > 0) sb.Append($" | @ {location}");
             if (e.Organizer.Length > 0) sb.Append($" | organizer {e.Organizer}");
+            if (e.CanJoin) sb.Append($" | join {e.JoinUrl}");
             return sb.ToString();
         }
 

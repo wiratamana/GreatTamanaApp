@@ -21,6 +21,11 @@
     <ProjectReference Include="..\GTA.Core\GTA.Core.csproj" />
   </ItemGroup>
 
+  <!-- WebView2 (Edge engine already installed on the PC) hosts the Teams meeting inside the app: audio, camera, screen share. Only the Core API is used (no WinForms / WPF). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2651.64" />
+  </ItemGroup>
+
   <!-- Copy the plug-in dll next to GTA.App.exe (same configuration; normal + CoWorker layout). For publish: copy it into the publish folder by hand or re-run this build after publish. -->
   <Target Name="CopyPluginToApp" AfterTargets="Build">
     <PropertyGroup>
@@ -31,6 +36,15 @@
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(_AppDir1)" ContinueOnError="true" Condition="Exists('$(_AppDir1)')" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(_AppDir2)" ContinueOnError="true" Condition="Exists('$(_AppDir2)')" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(_AppDir3)" ContinueOnError="true" Condition="Exists('$(_AppDir3)')" />
+
+    <!-- WebView2 managed wrapper + native loader (x64) must sit next to the plug-in dll, because the plug-in is loaded with Assembly.LoadFrom. -->
+    <PropertyGroup>
+      <_Wv2Core>$(TargetDir)Microsoft.Web.WebView2.Core.dll</_Wv2Core>
+      <_Wv2Loader>$(TargetDir)runtimes\win-x64\native\WebView2Loader.dll</_Wv2Loader>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_Wv2Core);$(_Wv2Loader)" DestinationFolder="$(_AppDir1)" ContinueOnError="true" Condition="Exists('$(_AppDir1)')" />
+    <Copy SourceFiles="$(_Wv2Core);$(_Wv2Loader)" DestinationFolder="$(_AppDir2)" ContinueOnError="true" Condition="Exists('$(_AppDir2)')" />
+    <Copy SourceFiles="$(_Wv2Core);$(_Wv2Loader)" DestinationFolder="$(_AppDir3)" ContinueOnError="true" Condition="Exists('$(_AppDir3)')" />
   </Target>
 
 </Project>

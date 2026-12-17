@@ -111,6 +111,9 @@ public sealed partial class TeamsSessionClient : IDisposable
 
     public string? ChatSvcAccessToken => _chatsvcAccessToken;
 
+    /// <summary>The AAD token for https://api.spaces.skype.com (used by the Teams middle tier, for example to create a "Meet now" meeting).</summary>
+    public string? SpacesAccessToken => _accessToken;
+
     #region Login / session management
 
     /// <summary>

@@ -25,6 +25,18 @@ public sealed class TeamsCalendarEvent
 
     /// <summary>"normal", "personal", "private" or "confidential".</summary>
     public string Sensitivity { get; set; } = "";
+
+    /// <summary>True when Graph says this is an online meeting (Teams or other provider).</summary>
+    public bool IsOnlineMeeting { get; set; }
+
+    /// <summary>"teamsForBusiness", "skypeForBusiness", "skypeForConsumer", "unknown" or "" (no provider given).</summary>
+    public string OnlineMeetingProvider { get; set; } = "";
+
+    /// <summary>The https link that joins the online meeting. Empty when there is none.</summary>
+    public string JoinUrl { get; set; } = "";
+
+    /// <summary>True when there is a join link and the event is not cancelled.</summary>
+    public bool CanJoin => JoinUrl.Length > 0 && !IsCancelled;
 }
 
 /// <summary>The calendar of ONE person for a date range. Either <see cref="Events"/> is valid or <see cref="Error"/> is set.</summary>

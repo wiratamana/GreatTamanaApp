@@ -18,12 +18,20 @@ namespace GTA.Core
         private static volatile bool _contextShrink       = true;
         private static volatile bool _workers             = true;
         private static volatile bool _clearOldToolResults = false;   // OFF by default: clearing edits the middle of the history and forces a full prompt-cache rewrite
+        private static volatile bool _vpnAwareProxy       = true;    // passive: only does something while a VPN (GlobalProtect ...) is connected
         private static volatile int  _contextShrinkThreshold = AppConfig.CONTEXT_SHRINK_SUGGEST_TOKENS;
         private static volatile int  _clearOldToolResultsThreshold = AppConfig.TOOL_RESULT_CLEAR_TRIGGER_TOKENS;
 
         public static bool ContextShrinkEnabled       { get => _contextShrink;       set => _contextShrink       = value; }
         public static bool WorkersEnabled             { get => _workers;             set => _workers             = value; }
         public static bool ClearOldToolResultsEnabled { get => _clearOldToolResults; set => _clearOldToolResults = value; }
+
+        /// <summary>
+        /// VPN-aware network routing (see <see cref="VpnMonitor"/> / <see cref="VpnRouting"/>). ON by default.
+        /// While a VPN (GlobalProtect ...) is connected and the Windows proxy can not be reached, LLM calls, tools and child
+        /// processes (cmd, git, python ...) connect directly through the VPN tunnel. OFF = old behaviour, always the Windows proxy.
+        /// </summary>
+        public static bool VpnAwareProxyEnabled { get => _vpnAwareProxy; set => _vpnAwareProxy = value; }
 
         /// <summary>Allowed range of the context shrink threshold (tokens).</summary>
         public const int ContextShrinkThresholdMin = 20_000;
@@ -68,6 +76,7 @@ namespace GTA.Core
                 if (o["contextShrink"]       is JsonValue c && c.TryGetValue(out bool cs)) _contextShrink       = cs;
                 if (o["workers"]             is JsonValue w && w.TryGetValue(out bool wk)) _workers             = wk;
                 if (o["clearOldToolResults"] is JsonValue r && r.TryGetValue(out bool cr)) _clearOldToolResults = cr;
+                if (o["vpnAwareProxy"]       is JsonValue v && v.TryGetValue(out bool vp)) _vpnAwareProxy       = vp;
                 if (o["contextShrinkThresholdTokens"]       is JsonValue ct && ct.TryGetValue(out int cst)) ContextShrinkThresholdTokens       = cst;
                 if (o["clearOldToolResultsThresholdTokens"] is JsonValue rt && rt.TryGetValue(out int crt)) ClearOldToolResultsThresholdTokens = crt;
             }
@@ -90,6 +99,7 @@ namespace GTA.Core
                     ["contextShrink"]       = _contextShrink,
                     ["workers"]             = _workers,
                     ["clearOldToolResults"] = _clearOldToolResults,
+                    ["vpnAwareProxy"]       = _vpnAwareProxy,
                     ["contextShrinkThresholdTokens"]       = _contextShrinkThreshold,
                     ["clearOldToolResultsThresholdTokens"] = _clearOldToolResultsThreshold,
                 };

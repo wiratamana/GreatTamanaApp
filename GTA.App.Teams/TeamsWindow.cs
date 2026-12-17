@@ -322,7 +322,9 @@ internal sealed class TeamsWindow : Window
 
             string title = string.IsNullOrWhiteSpace(item.Title) ? "Teams" : item.Title;
             string text = item.Preview ?? "";
-            if (!string.IsNullOrWhiteSpace(item.RoomName))
+            // Put the room name in front of the text, unless the title already says it ("Name in Room").
+            if (!string.IsNullOrWhiteSpace(item.RoomName) &&
+                title.IndexOf(item.RoomName, StringComparison.OrdinalIgnoreCase) < 0)
                 text = string.IsNullOrWhiteSpace(text) ? item.RoomName : $"{item.RoomName}: {text}";
 
             _toast.Show(title, text, () =>

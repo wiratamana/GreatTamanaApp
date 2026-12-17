@@ -32,7 +32,23 @@ public sealed class TeamsMessage
     /// <summary>Message body as plain text (HTML removed).</summary>
     public string Text { get; set; } = "";
 
+    /// <summary>Original HTML body of the message (for UIs that want to draw quotes, links, bold, ... like Teams). Empty when unknown.</summary>
+    public string Html { get; set; } = "";
+
     public List<TeamsFileInfo> Files { get; } = new();
+
+    /// <summary>Reactions (like, heart, ...) with the people who gave them.</summary>
+    public List<TeamsReaction> Reactions { get; } = new();
+}
+
+/// <summary>One kind of reaction on a message.</summary>
+public sealed class TeamsReaction
+{
+    /// <summary>Teams key, for example "like", "heart", "laugh", "surprised", "sad", "angry".</summary>
+    public string Key { get; set; } = "";
+
+    /// <summary>AAD object ids of the people who reacted (same format as <see cref="TeamsMessage.SenderId"/>).</summary>
+    public List<string> UserIds { get; } = new();
 }
 
 /// <summary>Directory entry of a user (Microsoft Graph).</summary>

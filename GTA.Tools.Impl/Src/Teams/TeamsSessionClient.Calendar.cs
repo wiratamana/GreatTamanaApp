@@ -24,7 +24,7 @@ public sealed partial class TeamsSessionClient
     private const string CalendarScope =
         "https://graph.microsoft.com/Calendars.Read.Shared https://graph.microsoft.com/Calendars.Read offline_access";
 
-    private const string CalendarSelect = "subject,start,end,isAllDay,isCancelled,showAs,location,organizer,responseStatus,sensitivity";
+    private const string CalendarSelect = "subject,start,end,isAllDay,isCancelled,showAs,location,organizer,responseStatus,sensitivity,isOnlineMeeting,onlineMeetingProvider,onlineMeeting,onlineMeetingUrl";
 
     private const int CalendarPageSize = 250;
 
@@ -243,8 +243,19 @@ public sealed partial class TeamsSessionClient
             organizer = name.Length > 0 ? name : Str(orgMail, "address");
         }
 
+        // Join link: onlineMeeting.joinUrl is the normal place. onlineMeetingUrl is an old field (only some Skype events).
+        // Graph may send null for either one, so only real strings count.
+        string joinUrl = Obj(raw, "onlineMeeting", out var om) ? Str(om, "joinUrl") : "";
+        if (joinUrl.Length == 0) joinUrl = Str(raw, "onlineMeetingUrl");
+        if (!Uri.TryCreate(joinUrl, UriKind.Absolute, out Uri? joinUri) ||
+            (joinUri.Scheme != Uri.UriSchemeHttps && joinUri.Scheme != Uri.UriSchemeHttp))
+            joinUrl = "";
+
         return new TeamsCalendarEvent
         {
+            IsOnlineMeeting = Flag("isOnlineMeeting"),
+            OnlineMeetingProvider = Str(raw, "onlineMeetingProvider"),
+            JoinUrl = joinUrl,
             Subject = Str(raw, "subject"),
             Start = start,
             End = end,

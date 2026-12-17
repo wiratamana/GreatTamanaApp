@@ -54,21 +54,29 @@ internal static class MessageBubbleBuilder
     private static readonly SolidColorBrush LinkOnOther = new(Color.FromRgb(122, 167, 255));
     private static readonly SolidColorBrush OwnTimeBrush = new(Color.FromArgb(185, 255, 255, 255));
 
+    private const double BodyFontSize = 14;
+
     private static Cursor? _hand;
     private static Cursor? _ibeam;
 
-    /// <summary>Builds one message row.</summary>
-    /// <param name="showHeader">First message of a run from the same sender: shows avatar + name (group chats) and more space above.</param>
-    /// <param name="showSender">Group-like room: others get an avatar column and a name.</param>
+    /// <summary>Builds one message row (Teams style: avatar + "name  time" line above, then the message card, then reactions).</summary>
+    /// <param name="showHeader">First message of a run from the same sender: shows avatar, name and time.</param>
+    /// <param name="showSender">Others get an avatar column and a name (every room except "notes to self").</param>
+    /// <param name="selfId">Id of the signed-in user (to mark own reactions). Can be null.</param>
     public static MessageRow Build(TeamsMessage m, bool mine, bool showHeader, bool showSender, double maxWidth,
-        TeamsHub hub, Action<TeamsMessage> onEdit)
+        TeamsHub hub, Action<TeamsMessage> onEdit, string? selfId = null)
     {
         bool hasText = !string.IsNullOrWhiteSpace(m.Text);
+        IBrush fore = mine ? Brushes.White : TeamsTheme.Text;
 
         // ── Bubble content ────────────────────────────────────────────────
         var content = new StackPanel { Spacing = 4 };
         if (hasText)
-            content.Children.Add(BuildText(m.Text.Trim(), mine ? Brushes.White : TeamsTheme.Text, mine));
+        {
+            // Draw the original HTML (quotes, links, bold, ...). If that is not possible, show the plain text.
+            Control? rich = RichMessageBuilder.BuildBody(m.Html, mine, BodyFontSize, fore);
+            content.Children.Add(rich ?? BuildText(m.Text.Trim(), fore, mine));
+        }
 
         foreach (TeamsFileInfo f in m.Files)
             content.Children.Add(BuildFileChip(f, mine));
@@ -82,46 +90,65 @@ internal static class MessageBubbleBuilder
                 Foreground = mine ? OwnTimeBrush : TeamsTheme.Muted,
             });
 
-        content.Children.Add(new TextBlock
-        {
-            Text = m.TimeUtc.ToLocalTime().ToString("HH:mm"),
-            FontSize = 10.5,
-            Foreground = mine ? OwnTimeBrush : TeamsTheme.Muted,
-            HorizontalAlignment = HorizontalAlignment.Right,
-        });
-
-        // Small corner on the side of the sender for the first bubble of a run.
-        CornerRadius radius = mine
-            ? new CornerRadius(14, showHeader ? 4 : 14, 14, 14)
-            : new CornerRadius(showHeader ? 4 : 14, 14, 14, 14);
-
         var bubble = new Border
         {
             Background = mine ? TeamsTheme.OwnBubble : TeamsTheme.BgCard,
-            CornerRadius = radius,
-            Padding = new Thickness(12, 8, 12, 6),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12, 8, 12, 9),
             MaxWidth = maxWidth,
             HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             Child = content,
         };
-        ToolTip.SetTip(bubble, m.TimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        string fullTime = m.TimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        ToolTip.SetTip(bubble, fullTime);
         bubble.ContextMenu = BuildMenu(m, mine, hasText, hub, onEdit);
 
-        // ── Column next to the avatar: optional name line + bubble ────────
+        // ── Column next to the avatar: "name  time" line, bubble, reactions ─
         var column = new StackPanel { Spacing = 3, HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left };
-        if (showHeader && showSender && !mine)
+        if (showHeader)
         {
-            string who = string.IsNullOrWhiteSpace(m.SenderName) ? "Unknown" : m.SenderName;
-            column.Children.Add(new TextBlock
+            var header = new StackPanel
             {
-                Text = who,
-                FontSize = 12,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = new SolidColorBrush(TeamsTheme.ColorFor(who)),
-                Margin = new Thickness(2, 0, 0, 0),
-            });
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Margin = new Thickness(2, 0, 2, 0),
+                HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            };
+            if (!mine && showSender)
+            {
+                string who = string.IsNullOrWhiteSpace(m.SenderName) ? "Unknown" : m.SenderName;
+                header.Children.Add(new TextBlock
+                {
+                    Text = who,
+                    FontSize = 12.5,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = TeamsTheme.Text,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = Math.Max(120, maxWidth - 80),
+                });
+            }
+
+            var time = new TextBlock
+            {
+                Text = m.TimeUtc.ToLocalTime().ToString("HH:mm"),
+                FontSize = 11.5,
+                Foreground = TeamsTheme.Muted,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            ToolTip.SetTip(time, fullTime);
+            header.Children.Add(time);
+            column.Children.Add(header);
         }
+
         column.Children.Add(bubble);
+
+        Control? reactions = RichMessageBuilder.BuildReactions(m, selfId);
+        if (reactions != null)
+        {
+            reactions.Margin = new Thickness(2, 0, 0, 0);
+            reactions.HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            column.Children.Add(reactions);
+        }
 
         // ── Row ───────────────────────────────────────────────────────────
         Control body;
@@ -210,7 +237,7 @@ internal static class MessageBubbleBuilder
         var tb = new SelectableTextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            FontSize = 13.5,
+            FontSize = BodyFontSize,
             Foreground = foreground,
         };
 

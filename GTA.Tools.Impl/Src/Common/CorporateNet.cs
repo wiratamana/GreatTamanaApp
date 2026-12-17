@@ -62,12 +62,13 @@ internal static class CorporateNet
                 bypass.Add("^" + Regex.Escape(part).Replace(@"\*", ".*") + "$"); // "10.*" -> ^10\..*$
             }
         }
-        handler.Proxy = new WebProxy(new Uri(proxyUrl))
+        // VPN-aware: while a VPN is connected and this fixed proxy can not be reached, requests go direct (see GTA.Core.VpnRouting).
+        handler.Proxy = SystemProxy.WithVpnRouting(new WebProxy(new Uri(proxyUrl))
         {
             Credentials = CredentialCache.DefaultCredentials,
             BypassProxyOnLocal = true,
             BypassList = bypass.ToArray(),
-        };
+        });
         handler.UseProxy = true;
         LogProxyOnce(log, $"· Proxy: {proxyUrl} directly (NTLM with the Windows login). Env HTTPS_PROXY ignored.");
     }

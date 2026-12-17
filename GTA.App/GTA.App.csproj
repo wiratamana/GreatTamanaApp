@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- supported-OS list: needed for native child windows (WebView2 of the Teams meeting) -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
 
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>

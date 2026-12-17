@@ -21,17 +21,77 @@ namespace GTA.Core
 
         // One shared instance: it caches the Windows settings and follows changes by itself.
         // (HttpClient.DefaultProxy = Windows system proxy incl. PAC / auto-detect; honors HTTP_PROXY env vars first.)
-        private static readonly IWebProxy _shared = CreateSharedProxy();
+        // IMPORTANT: _inner must be read BEFORE InstallAsProcessDefault() replaces HttpClient.DefaultProxy (static init order guarantees it).
+        private static readonly IWebProxy _inner = CreateInnerProxy();
+        private static readonly IWebProxy _shared = new VpnAwareProxy(_inner);
 
-        private static IWebProxy CreateSharedProxy()
+        private static IWebProxy CreateInnerProxy()
         {
             IWebProxy proxy = HttpClient.DefaultProxy;
-            proxy.Credentials = CredentialCache.DefaultCredentials; // NTLM SSO with the current Windows login
+            if (proxy is VpnAwareProxy already) proxy = already.Inner; // never wrap twice
+            proxy.Credentials = CredentialCache.DefaultCredentials;    // NTLM SSO with the current Windows login
             return proxy;
         }
 
-        /// <summary>For HttpClient handlers: Windows system proxy + current Windows login. Direct when Windows says no proxy.</summary>
+        /// <summary>
+        /// For HttpClient handlers: Windows system proxy + current Windows login. Direct when Windows says no proxy.
+        /// VPN-aware: while a VPN is connected and the proxy can not be reached, it answers "direct" (see <see cref="VpnRouting"/>).
+        /// </summary>
         public static IWebProxy CreateWebProxy() => _shared;
+
+        /// <summary>Adds the VPN-aware routing to any other proxy (e.g. the fixed proxy that CorporateNet reads from the registry).</summary>
+        public static IWebProxy WithVpnRouting(IWebProxy proxy) => proxy is VpnAwareProxy ? proxy : new VpnAwareProxy(proxy);
+
+        /// <summary>
+        /// Call ONCE at start-up. Makes the VPN-aware proxy the process default (<see cref="HttpClient.DefaultProxy"/>), so even the
+        /// clients that only say "UseProxy = true" (Box, Jira, IBM Cloud, ...) follow the VPN state. Also starts the passive VPN watcher.
+        /// </summary>
+        public static void InstallAsProcessDefault()
+        {
+            try
+            {
+                VpnMonitor.Start();
+                HttpClient.DefaultProxy = _shared;
+            }
+            catch (Exception ex)
+            {
+                SessionFileLogger.LogVerbose("VPN", "could not install VPN-aware default proxy: " + ex.Message);
+            }
+        }
+
+        /// <summary>One line for the Settings window: VPN state + which route a request would take right now.</summary>
+        public static string DescribeRoute()
+        {
+            try
+            {
+                VpnStatus vpn = VpnMonitor.Refresh();
+                Uri? configured = null;
+                try
+                {
+                    if (!_inner.IsBypassed(ProbeUri))
+                    {
+                        configured = _inner.GetProxy(ProbeUri);
+                        if (configured != null && configured.Equals(ProbeUri)) configured = null;
+                    }
+                }
+                catch { /* treat as direct */ }
+
+                string windows = configured == null ? "Windows says: no proxy" : $"Windows proxy: {configured.Host}:{configured.Port}";
+                if (!vpn.Active) return $"VPN: not connected ({windows}). Route: {(configured == null ? "direct" : "via proxy")}.";
+
+                if (configured == null) return $"VPN: {vpn} ({windows}). Route: direct (through the VPN).";
+
+                if (!FeatureFlags.VpnAwareProxyEnabled)
+                    return $"VPN: {vpn} ({windows}). Route: via proxy (VPN-aware routing is OFF).";
+
+                bool reachable = VpnRouting.IsProxyReachable(configured);
+                return $"VPN: {vpn} ({windows}). Route: {(reachable ? "via proxy (proxy is reachable)" : "DIRECT through the VPN (proxy is not reachable)")}.";
+            }
+            catch (Exception ex)
+            {
+                return "VPN status unavailable: " + ex.Message;
+            }
+        }
 
         /// <summary>The proxy Windows would use for <paramref name="target"/> (a generic external HTTPS address if null). Null = direct.</summary>
         public static Uri? GetProxyUri(Uri? target = null)

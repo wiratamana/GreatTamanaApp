@@ -372,7 +372,7 @@ internal sealed class ChatPane : UserControl
 
         _chatGrid.IsVisible = true;
         _emptyState.IsVisible = false;
-        _showSender = room.Kind != "oneOnOne" && room.Kind != "self";
+        _showSender = room.Kind != "self"; // like Teams: avatar + name above the message of the other person, also in 1:1 chats
         RefreshHeader();
         _input.Text = _drafts.TryGetValue(room.Id, out string? draft) ? draft : "";
         UpdateSend();
@@ -420,7 +420,7 @@ internal sealed class ChatPane : UserControl
             _avatarHost.Content = RoomVisuals.Avatar(r.Kind, r.Name, 40);
         }
 
-        bool showSender = r.Kind != "oneOnOne" && r.Kind != "self";
+        bool showSender = r.Kind != "self";
         if (showSender != _showSender)
         {
             _showSender = showSender;
@@ -601,7 +601,8 @@ internal sealed class ChatPane : UserControl
             }
 
             int idx = _messages.FindIndex(x => Key(x) == k);
-            if (idx >= 0 && (_messages[idx].Text != m.Text || _messages[idx].Files.Count != m.Files.Count))
+            if (idx >= 0 && (_messages[idx].Text != m.Text || _messages[idx].Html != m.Html || _messages[idx].Files.Count != m.Files.Count
+                             || RichMessageBuilder.ReactionSignature(_messages[idx]) != RichMessageBuilder.ReactionSignature(m)))
             {
                 _messages[idx] = m;
                 changed = true;
@@ -722,7 +723,7 @@ internal sealed class ChatPane : UserControl
                           && (m.SenderId.Length > 0 ? m.SenderId == prev.SenderId : m.SenderName == prev.SenderName);
         bool run = !newDay && sameSender && (m.TimeUtc - prev!.TimeUtc) < RunGap;
 
-        MessageRow row = MessageBubbleBuilder.Build(m, IsMine(m), !run, _showSender, _bubbleMax, _hub, BeginEdit);
+        MessageRow row = MessageBubbleBuilder.Build(m, IsMine(m), !run, _showSender, _bubbleMax, _hub, BeginEdit, _hub.Service.Self?.Id);
         _panel.Children.Add(row.Root);
         _rows[Key(m)] = row;
         _lastBuilt = m;
@@ -730,7 +731,7 @@ internal sealed class ChatPane : UserControl
 
     private void UpdateBubbleMax(double paneWidth)
     {
-        double w = Math.Max(240, (paneWidth - 32 - (_showSender ? 46 : 0)) * 0.72);
+        double w = Math.Max(240, (paneWidth - 32 - (_showSender ? 46 : 0)) * 0.85);
         if (Math.Abs(w - _bubbleMax) < 1) return;
         _bubbleMax = w;
         foreach (MessageRow row in _rows.Values) row.SetMaxBubbleWidth(w);
@@ -1042,6 +1043,7 @@ internal sealed class ChatPane : UserControl
                 if (editing != null)
                 {
                     editing.Text = text; // show the new text at once; the next refresh confirms it
+                    editing.Html = "";
                     _editing = null;
                     _editBanner.IsVisible = false;
                     _preEditText = "";
