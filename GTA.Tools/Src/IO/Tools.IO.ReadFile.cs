@@ -49,11 +49,25 @@ namespace GTA.Tools
             return chars;
         }
 
-        private static string TooLargeAnswerMessage(string path, int first, int last, long chars) =>
-            $"Error: lines {first}–{last} of '{path}' are too large to return (about {ToolsIOHelpers.FormatBytes(chars)}; " +
-            $"the limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}, lines over {LongLineCutChars} characters are cut). " +
-            "NOTHING was returned. Ask for a smaller range with 'length', or use search_line / search_in_dir.";
+        /// <summary>
+        /// The last line index (first..last) whose answer still fits into <see cref="ReadFileMaxBytes"/>. Always at least
+        /// <paramref name="first"/>, so one call always returns something.
+        /// </summary>
+        private static int FitLastLine(IReadOnlyList<string> lines, int first, int last)
+        {
+            long chars = 0;
+            for (int i = first; i <= last; i++)
+            {
+                chars += Math.Min(lines[i].Length, LongLineCutChars) + 8 + (lines[i].Length > LongLineCutChars ? 80 : 0);
+                if (chars > ReadFileMaxBytes) return Math.Max(first, i - 1);
+            }
+            return last;
+        }
 
+        private static string TruncatedNote(string path, int first, int shownLast, int requestedLast, int total) =>
+            $"[TRUNCATED: showing lines {first}–{shownLast} of the {requestedLast - first + 1} requested ({total} lines in the file). " +
+            $"The answer limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}. " +
+            $"To continue, call read_file with start={shownLast + 1} (add 'length' to get less). Path: {path}]";
         private static string CutNote(int cutLines) =>
             $"[NOTE: {cutLines} very long line(s) were cut to {LongLineCutChars} characters. " +
             "Use search_line (max_line_length) to look at one of them.]";
@@ -66,13 +80,13 @@ namespace GTA.Tools
                          "Each line is prefixed with its 0-based index in [NNN] format " +
                          "(3-digit padding for files under 1 000 lines, 4-digit for 1 000 or more). " +
                          "Line numbers are 0-based (the first line of the file is index 0). " +
-                         "With only 'path' it returns the WHOLE file (files up to 100 KB are accepted). " +
+                         "With only 'path' it returns the file from the start. " +
                          "Optional 'start' (0-based line index) returns the file from that line to the END; " +
                          "add 'length' to return only that many lines (no extra context lines are added). " +
-                         "For a bigger file use read_line, search_line or 'start'/'length'. " +
-                         "SAFETY LIMIT: the answer is never bigger than 100 KB. Every line longer than 2000 characters is cut to 2000 " +
-                         "characters and a note says so (e.g. a base64 image in a JSON file). " +
-                         "If the lines you asked for are still too big, NOTHING is returned and a warning says so.")]
+                         "SAFETY LIMIT: one answer is never bigger than 100 KB. If the file (or range) is bigger, the first lines that " +
+                         "fit are returned, followed by a [TRUNCATED] note that says which 'start' to use to continue. " +
+                         "Every line longer than 2000 characters is cut to 2000 " +
+                         "characters and a note says so (e.g. a base64 image in a JSON file).")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the file to read.",
@@ -97,13 +111,6 @@ namespace GTA.Tools
 
             try
             {
-                long fileSize = new FileInfo(path).Length;
-                if (fileSize > ReadFileMaxBytes)
-                    return $"Error: File is too large for read_file ({ToolsIOHelpers.FormatBytes(fileSize)}; " +
-                           $"the limit is {ToolsIOHelpers.FormatBytes(ReadFileMaxBytes)}). NOTHING was returned. " +
-                           "Use read_file with 'start'/'length', read_line, or search_line / search_in_dir " +
-                           "to find specific lines, or get_file_line_count to see how many lines it has.";
-
                 // ReadLines can read a file that another process has open (and recovers from a lock with a temp copy).
                 err = ToolsIOHelpers.ReadLines(path, out List<string> allLines, out _);
                 if (err != null) return err;
@@ -119,25 +126,27 @@ namespace GTA.Tools
                            "(Need a fresh copy anyway? Request it again in the next round.)";
                 }
 
-                long chars = CappedAnswerChars(allLines, 0, total - 1);
-                if (chars > ReadFileMaxBytes)
-                    return TooLargeAnswerMessage(path, 0, total - 1, chars);
+                // Too big for one answer: return the lines that fit and say where to continue (no wasted round).
+                int last  = FitLastLine(allLines, 0, total - 1);
+                long chars = CappedAnswerChars(allLines, 0, last);
 
                 int padWidth = Math.Max(total >= 1000 ? 4 : 3, (total - 1).ToString().Length);
                 var sb       = new StringBuilder((int)Math.Min(chars + 1024, (long)int.MaxValue));
                 int cutLines = 0;
 
-                for (int i = 0; i < total; i++)
+                for (int i = 0; i <= last; i++)
                     if (AppendNumberedLine(sb, i, padWidth, allLines[i])) cutLines++;
 
-                if (cutLines > 0)
+                bool truncated = last < total - 1;
+                if (truncated || cutLines > 0)
                 {
                     sb.AppendLine();
-                    sb.AppendLine(CutNote(cutLines));
-                    return sb.ToString();   // not recorded in the ledger: the text is incomplete
+                    if (truncated) sb.AppendLine(TruncatedNote(path, 0, last, total - 1, total));
+                    if (cutLines > 0) sb.AppendLine(CutNote(cutLines));
+                    if (cutLines > 0) return sb.ToString();   // not recorded in the ledger: the text is incomplete
                 }
 
-                ledger?.RecordShown(path, 0, total - 1, total, "read_file", replaceExisting: false);
+                ledger?.RecordShown(path, 0, last, total, "read_file", replaceExisting: false);
                 return sb.ToString();
             }
             catch (UnauthorizedAccessException)  { return $"Error: Access denied \u2014 cannot read '{path}'."; }
@@ -149,7 +158,7 @@ namespace GTA.Tools
         /// read_file with 'start' and/or 'length': the lines start .. start+length-1, or start .. END OF FILE when 'length' is
         /// missing. Unlike read_line it adds NO context margin. Same safety limit as the whole-file mode: lines over
         /// <see cref="LongLineCutChars"/> are always cut, and when the answer is still over <see cref="ReadFileMaxBytes"/>,
-        /// nothing is returned, only a short warning.
+        /// the first lines that fit are returned, plus a [TRUNCATED] note with the 'start' to continue from.
         /// </summary>
         private static object ReadFileRange(JsonObject input, string path)
         {
@@ -183,10 +192,6 @@ namespace GTA.Tools
 
             int last = start + length - 1;
 
-            long chars = CappedAnswerChars(lineList, start, last);
-            if (chars > ReadFileMaxBytes)
-                return TooLargeAnswerMessage(path, start, last, chars);
-
             FileViewLedger? ledger = FileViewLedger.Current;
             bool anyLongLine = false;
             for (int i = start; i <= last && !anyLongLine; i++)
@@ -199,17 +204,24 @@ namespace GTA.Tools
                        "(Need a fresh copy anyway? Request it again in the next round.)";
             }
 
+            // Too big for one answer: return the lines that fit and say where to continue (no wasted round).
+            int requestedLast = last;
+            last = FitLastLine(lineList, start, last);
+            long chars = CappedAnswerChars(lineList, start, last);
+
             int padWidth = Math.Max(total >= 1000 ? 4 : 3, last.ToString().Length);
             var sb       = new StringBuilder((int)Math.Min(chars + 64, (long)int.MaxValue));
             int cutLines = 0;
             for (int i = start; i <= last; i++)
                 if (AppendNumberedLine(sb, i, padWidth, lineList[i])) cutLines++;
 
-            if (cutLines > 0)
+            bool truncated = last < requestedLast;
+            if (truncated || cutLines > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine(CutNote(cutLines));
-                return sb.ToString();   // not recorded in the ledger: the text is incomplete
+                if (truncated) sb.AppendLine(TruncatedNote(path, start, last, requestedLast, total));
+                if (cutLines > 0) sb.AppendLine(CutNote(cutLines));
+                if (cutLines > 0) return sb.ToString();   // not recorded in the ledger: the text is incomplete
             }
 
             ledger?.RecordShown(path, start, last, total, "read_file", replaceExisting: false);

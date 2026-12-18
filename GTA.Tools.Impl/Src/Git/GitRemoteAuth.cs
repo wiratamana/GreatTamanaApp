@@ -34,8 +34,10 @@ namespace GTA.Tools.Impl.Git
         {
             try
             {
-                string listResult = RunGitCommand(repositoryPath, "remote");
-                foreach (string rawLine in listResult.Split('\n'))
+                GitResult listResult = RunGitRaw(repositoryPath, "remote");
+                if (!listResult.Ok)
+                    return false;
+                foreach (string rawLine in listResult.Stdout.Split('\n'))
                 {
                     string line = rawLine.Trim().TrimEnd('\r');
                     if (string.Equals(line, remoteName, StringComparison.OrdinalIgnoreCase))

@@ -42,7 +42,7 @@ namespace GTA.Tools.Impl.Git
                 args.Add(branch);
             }
 
-            return RunGitCommand(repositoryPath, args.ToArray());
+            return RunGitCommandPushSummary(repositoryPath, args.ToArray());
         }
     }
 }

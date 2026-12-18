@@ -88,10 +88,11 @@ namespace GTA.Tools
             int showStart = Math.Max(0, start - 5);
             int showEnd   = Math.Min(totalLines - 1, lastIdx + 5);
 
-            // SAFETY LIMIT (same as read_file): lines over 2000 characters are cut, and an answer over 100 KB is refused.
+            // SAFETY LIMIT (same as read_file): lines over 2000 characters are cut. An answer over 100 KB is NOT refused:
+            // it is shortened to the lines that fit, and a note tells the caller where to continue (saves a wasted round).
+            int requestedEnd = showEnd;
+            showEnd = FitLastLine(lineList, showStart, showEnd);
             long answerChars = CappedAnswerChars(lineList, showStart, showEnd);
-            if (answerChars > ReadFileMaxBytes)
-                return TooLargeAnswerMessage(path, showStart, showEnd, answerChars);
 
             int padWidth = Math.Max(totalLines >= 1000 ? 4 : 3, showEnd.ToString().Length);
             var sb       = new StringBuilder((int)Math.Min(answerChars + 64, (long)int.MaxValue));
@@ -100,11 +101,13 @@ namespace GTA.Tools
             for (int i = showStart; i <= showEnd; i++)
                 if (AppendNumberedLine(sb, i, padWidth, allLines[i])) cutLines++;
 
-            if (cutLines > 0)
+            bool truncated = showEnd < requestedEnd;
+            if (truncated || cutLines > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine(CutNote(cutLines));
-                return sb.ToString();   // not recorded in the ledger: the text is incomplete
+                if (truncated) sb.AppendLine(TruncatedNote(path, showStart, showEnd, requestedEnd, totalLines));
+                if (cutLines > 0) sb.AppendLine(CutNote(cutLines));
+                if (cutLines > 0) return sb.ToString();   // not recorded in the ledger: the text is incomplete
             }
 
             ledger?.RecordShown(path, showStart, showEnd, totalLines, "read_line", replaceExisting: false);

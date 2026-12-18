@@ -132,8 +132,9 @@ namespace GTA.Tools.Impl.Git
             repo = string.Empty;
             error = string.Empty;
 
-            string commandResult = RunGitCommand(repositoryPath, "remote", "get-url", remoteName);
-            string? remoteUrl = ExtractGitStdout(commandResult);
+            GitResult urlResult = RunGitRaw(repositoryPath, "remote", "get-url", remoteName);
+            string commandResult = FormatGitResult(urlResult);
+            string? remoteUrl = urlResult.Ok ? urlResult.Stdout.Trim() : null;
 
             if (string.IsNullOrWhiteSpace(remoteUrl))
             {
@@ -151,32 +152,6 @@ namespace GTA.Tools.Impl.Git
             owner = match.Groups[1].Value;
             repo = match.Groups[2].Value;
             return true;
-        }
-
-        private static string? ExtractGitStdout(string commandResult)
-        {
-            if (string.IsNullOrEmpty(commandResult))
-            {
-                return null;
-            }
-
-            const string stdoutMarker = "STDOUT:";
-            int stdoutIdx = commandResult.IndexOf(stdoutMarker, StringComparison.Ordinal);
-            if (stdoutIdx < 0)
-            {
-                return null;
-            }
-
-            string after = commandResult.Substring(stdoutIdx + stdoutMarker.Length);
-
-            const string stderrMarker = "\nSTDERR:";
-            int stderrIdx = after.IndexOf(stderrMarker, StringComparison.Ordinal);
-            if (stderrIdx >= 0)
-            {
-                after = after.Substring(0, stderrIdx);
-            }
-
-            return after.Trim();
         }
     }
 }

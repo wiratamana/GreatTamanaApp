@@ -66,7 +66,70 @@ namespace GTA.Tools.Impl.Git
             return string.Join(' ', display);
         }
 
+        /// <summary>Raw result of one git run. If Error is set, git did not run properly (message is ready to return).</summary>
+        private readonly struct GitResult
+        {
+            public GitResult(string? error, int exitCode, string stdout, string stderr)
+            {
+                Error = error; ExitCode = exitCode; Stdout = stdout; Stderr = stderr;
+            }
+            public string? Error { get; }
+            public int ExitCode { get; }
+            public string Stdout { get; }
+            public string Stderr { get; }
+            public bool Ok => Error == null && ExitCode == 0;
+        }
+
+        /// <summary>Compact text for a result. Success: the git output only (no labels). Failure: short prefix + output.</summary>
+        private static string FormatGitResult(GitResult r, bool successOnly = false, bool pushSummary = false)
+        {
+            if (r.Error != null)
+                return r.Error;
+
+            string stdout = r.Stdout.Trim();
+            string stderr = r.Stderr.Trim();
+
+            if (r.ExitCode == 0)
+            {
+                if (successOnly)
+                    return "Success";
+
+                if (pushSummary)
+                {
+                    // Keep only the ref update lines (e.g. "4cbe2b2..a854763  master -> master").
+                    var kept = new StringBuilder();
+                    foreach (string raw in (stdout + "\n" + stderr).Split('\n'))
+                    {
+                        string line = raw.Trim();
+                        if (line.Contains("->"))
+                        {
+                            if (kept.Length > 0) kept.Append('\n');
+                            kept.Append(line);
+                        }
+                    }
+                    return kept.Length > 0 ? kept.ToString() : "Success";
+                }
+
+                string both = stdout.Length > 0 && stderr.Length > 0 ? stdout + "\n" + stderr : stdout + stderr;
+                return both.Length > 0 ? both : "Success";
+            }
+
+            string body = stdout.Length > 0 && stderr.Length > 0 ? stdout + "\n" + stderr : stdout + stderr;
+            return $"Failed (exit {r.ExitCode})" + (body.Length > 0 ? ": " + body : string.Empty);
+        }
+
         private static string RunGitCommand(string repositoryPath, params string[] args)
+            => FormatGitResult(RunGitRaw(repositoryPath, args));
+
+        /// <summary>Runs git and returns just "Success" when it worked (for commit, add, etc.).</summary>
+        private static string RunGitCommandQuiet(string repositoryPath, params string[] args)
+            => FormatGitResult(RunGitRaw(repositoryPath, args), successOnly: true);
+
+        /// <summary>Runs git and returns only the ref update lines on success (for push).</summary>
+        private static string RunGitCommandPushSummary(string repositoryPath, params string[] args)
+            => FormatGitResult(RunGitRaw(repositoryPath, args), pushSummary: true);
+
+        private static GitResult RunGitRaw(string repositoryPath, params string[] args)
         {
             try
             {
@@ -76,16 +139,16 @@ namespace GTA.Tools.Impl.Git
                 string gitPathPrefix = GetGitPathPrefix();
 
                 if (!Directory.Exists(gitInstallRoot))
-                    return $"Error: Scoop Git install root was not found at '{gitInstallRoot}'. Install Git with Scoop first.";
+                    return new GitResult($"Error: Scoop Git install root was not found at '{gitInstallRoot}'. Install Git with Scoop first.", -1, "", "");
 
                 if (!File.Exists(gitExe))
-                    return $"Error: Scoop git.exe was not found at '{gitExe}'. The Scoop Git install looks broken.";
+                    return new GitResult($"Error: Scoop git.exe was not found at '{gitExe}'. The Scoop Git install looks broken.", -1, "", "");
 
                 if (!Directory.Exists(gitExecPath))
-                    return $"Error: Scoop Git exec-path folder was not found at '{gitExecPath}'. The Scoop Git install looks broken.";
+                    return new GitResult($"Error: Scoop Git exec-path folder was not found at '{gitExecPath}'. The Scoop Git install looks broken.", -1, "", "");
 
                 if (string.IsNullOrWhiteSpace(repositoryPath) || !Directory.Exists(repositoryPath))
-                    return $"Error: repository path '{repositoryPath}' does not exist.";
+                    return new GitResult($"Error: repository path '{repositoryPath}' does not exist.", -1, "", "");
 
                 var psi = new ProcessStartInfo(gitExe)
                 {
@@ -123,41 +186,21 @@ namespace GTA.Tools.Impl.Git
                 // Kills the whole tree on timeout AND when the user presses STOP.
                 bool exited = ToolCancellation.WaitForExitOrKill(process, DEFAULT_TIMEOUT_MS, out bool cancelled);
                 if (cancelled)
-                    return $"⏹ STOPPED BY USER: 'git {SanitizeArgsForDisplay(args)}' was killed because the user pressed STOP. " +
-                           "It did NOT finish. Check the repository state (git status) before you repeat it.";
+                    return new GitResult($"⏹ STOPPED BY USER: 'git {SanitizeArgsForDisplay(args)}' was killed because the user pressed STOP. " +
+                           "It did NOT finish. Check the repository state (git status) before you repeat it.", -1, "", "");
                 if (!exited)
-                {
-                    return $"Error: 'git {SanitizeArgsForDisplay(args)}' timed out after {DEFAULT_TIMEOUT_MS / 1000} seconds and was killed.";
-                }
+                    return new GitResult($"Error: 'git {SanitizeArgsForDisplay(args)}' timed out after {DEFAULT_TIMEOUT_MS / 1000} seconds and was killed.", -1, "", "");
 
                 string stdout = string.Empty;
                 string stderr = string.Empty;
                 try { stdout = stdoutTask.Result; } catch { /* best effort */ }
                 try { stderr = stderrTask.Result; } catch { /* best effort */ }
 
-                var sb = new StringBuilder();
-                sb.Append(process.ExitCode == 0 ? "Success" : $"Failed (exit code {process.ExitCode})")
-                  .Append(" — command: git ").Append(SanitizeArgsForDisplay(args));
-
-                if (!string.IsNullOrWhiteSpace(stdout))
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("STDOUT:");
-                    sb.Append(stdout.Trim());
-                }
-
-                if (!string.IsNullOrWhiteSpace(stderr))
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("STDERR:");
-                    sb.Append(stderr.Trim());
-                }
-
-                return sb.ToString().TrimEnd();
+                return new GitResult(null, process.ExitCode, stdout, stderr);
             }
             catch (Exception ex)
             {
-                return $"Error: exception while running 'git {SanitizeArgsForDisplay(args)}' in '{repositoryPath}'. {ex.Message}";
+                return new GitResult($"Error: exception while running 'git {SanitizeArgsForDisplay(args)}' in '{repositoryPath}'. {ex.Message}", -1, "", "");
             }
         }
     }

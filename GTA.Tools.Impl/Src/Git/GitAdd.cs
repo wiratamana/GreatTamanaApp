@@ -9,7 +9,7 @@ namespace GTA.Tools.Impl.Git
         {
             try
             {
-                return RunGitCommand(repositoryPath, "add", pathspec);
+                return RunGitCommandQuiet(repositoryPath, "add", pathspec);
             }
             catch (Exception ex)
             {
