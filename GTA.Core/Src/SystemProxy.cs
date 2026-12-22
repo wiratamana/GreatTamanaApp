@@ -76,21 +76,50 @@ namespace GTA.Core
                 }
                 catch { /* treat as direct */ }
 
+                string manualInfo = VpnRouting.DescribeManual() + " ";
                 string windows = configured == null ? "Windows says: no proxy" : $"Windows proxy: {configured.Host}:{configured.Port}";
-                if (!vpn.Active) return $"VPN: not connected ({windows}). Route: {(configured == null ? "direct" : "via proxy")}.";
+                if (!vpn.Active) return $"{manualInfo}VPN: not connected ({windows}). Route: {(configured == null ? "direct" : "via proxy")}.";
 
-                if (configured == null) return $"VPN: {vpn} ({windows}). Route: direct (through the VPN).";
+                if (configured == null) return $"{manualInfo}VPN: {vpn} ({windows}). Route: direct (through the VPN).";
 
                 if (!FeatureFlags.VpnAwareProxyEnabled)
-                    return $"VPN: {vpn} ({windows}). Route: via proxy (VPN-aware routing is OFF).";
+                    return $"{manualInfo}VPN: {vpn} ({windows}). Route: via proxy (VPN-aware routing is OFF).";
 
-                bool reachable = VpnRouting.IsProxyReachable(configured);
-                return $"VPN: {vpn} ({windows}). Route: {(reachable ? "via proxy (proxy is reachable)" : "DIRECT through the VPN (proxy is not reachable)")}.";
+                bool works = VpnRouting.IsProxyUsable(configured, ProbeUri);
+                string line = $"{manualInfo}VPN: {vpn} ({windows}). Route: {(works ? "via proxy (proxy carries the test request)" : "DIRECT through the VPN (proxy does NOT carry the test request)")}.";
+
+                // The LLM endpoints matter most: show the route for them too (the proxy can work for one host and fail for another).
+                foreach (string raw in new[] { AppConfig.AZURE_BASE, AppConfig.GPT_BASE, "https://generativelanguage.googleapis.com/" })
+                {
+                    try
+                    {
+                        if (string.IsNullOrWhiteSpace(raw) || !Uri.TryCreate(raw, UriKind.Absolute, out Uri? llm)) continue;
+                        if (_inner.IsBypassed(llm)) { line += $" {llm.Host}: direct (Windows bypass list)."; continue; }
+                        if (VpnRouting.TryUseManualProxy(_inner, llm, out _)) { line += $" {llm.Host}: via MANUAL proxy."; continue; }
+                        Uri? p = _inner.GetProxy(llm);
+                        if (p == null || p.Equals(llm)) { line += $" {llm.Host}: direct."; continue; }
+                        line += $" {llm.Host}: {(VpnRouting.IsProxyUsable(p, llm) ? "via proxy" : "DIRECT (VPN)")}.";
+                    }
+                    catch { /* one host failing must not hide the rest */ }
+                }
+                return line;
             }
             catch (Exception ex)
             {
                 return "VPN status unavailable: " + ex.Message;
             }
+        }
+
+        /// <summary>The proxy Windows is configured to use for <paramref name="target"/>, IGNORING the VPN routing. Null = Windows says direct.</summary>
+        public static Uri? GetConfiguredProxyUri(Uri target)
+        {
+            try
+            {
+                if (_inner.IsBypassed(target)) return null;
+                Uri? proxy = _inner.GetProxy(target);
+                return proxy == null || proxy.Equals(target) ? null : proxy;
+            }
+            catch { return null; }
         }
 
         /// <summary>The proxy Windows would use for <paramref name="target"/> (a generic external HTTPS address if null). Null = direct.</summary>

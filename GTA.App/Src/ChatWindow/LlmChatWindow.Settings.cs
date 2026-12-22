@@ -18,22 +18,27 @@ public partial class LlmChatWindow
     }
 
     /// <summary>
-    /// Startup check. Credentials are OPTIONAL, so empty credentials never open Settings by themselves:
-    /// the matching tool just reports "credential is not set" when it is used.
-    /// Settings only opens on its own when the encrypted file cannot be read (the window shows why).
+    /// Startup check.
+    ///  - app_credentials.dat (API keys) missing or damaged: the AI cannot be called. Settings cannot fix that, so only a clear log line is written.
+    ///  - my_credentials.dat is OPTIONAL: missing or empty never opens Settings. The matching tool just reports "credential is not set" when it is used.
+    ///  - Settings opens on its own only when my_credentials.dat exists but cannot be read (the window shows why).
     /// </summary>
     internal async Task PromptForCredentialsIfNeededAsync()
     {
-        if (SecureCredentialStore.Status == SecureStoreStatus.Ok)
+        if (SecureCredentialStore.AppStatus != SecureStoreStatus.Ok)
+            AppendLog("[Settings] ⚠ " + SecureCredentialStore.AppStatusMessage +
+                      " Get a complete release (the Credentials folder must contain app_credentials.dat).");
+
+        if (SecureCredentialStore.Status == SecureStoreStatus.Corrupt)
         {
-            if (SecureCredentialStore.UserCredentialsIncomplete())
-                AppendLog("[Settings] Some credentials are empty. Services that need them cannot be used " +
-                          "until you enter them (sidebar > Settings).");
+            AppendLog("[Settings] " + SecureCredentialStore.StatusMessage);
+            await OpenSettingsWindowAsync();
             return;
         }
 
-        AppendLog("[Settings] " + SecureCredentialStore.StatusMessage);
-        await OpenSettingsWindowAsync();
+        if (SecureCredentialStore.UserCredentialsIncomplete())
+            AppendLog("[Settings] Some service logins are empty. Services that need them cannot be used " +
+                      "until you enter them (sidebar > Settings).");
     }
 }
 #endif

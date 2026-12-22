@@ -12,11 +12,12 @@ namespace GTA.App;
 /// <summary>
 /// CO_WORKER_USE only. Settings window with two parts:
 ///  1. The account credentials. Every service has its OWN ID / e-mail and password:
-///     Jira, SMC, Outlook, Teams, IBM Cloud, Box.
+///     Jira, Outlook, Teams, IBM Cloud, Box.
 ///     Each card can optionally REUSE the login of another card ("Use login from": Enter manually / Same as ...).
 ///     The choice is saved as cred_&lt;name&gt;_usesame and followed by <see cref="CredentialManager"/> at load time.
 ///     Passwords use a masked TextBox (PasswordChar; Avalonia has no PasswordBox control) and are never pre-filled.
 ///     Values are saved, encrypted, to Credentials\my_credentials.dat through <see cref="SecureCredentialStore"/>.
+///     That file is optional: it is created by the first Save. The API keys (Azure, Google) are NOT here: they are in app_credentials.dat.
 ///  2. An additional system prompt (free text, empty by default). It is added AFTER the built-in system prompt.
 ///     Saved to Credentials\additional_system_prompt.txt through <see cref="AdditionalPromptStore"/>.
 /// One Save button saves both parts.
@@ -77,6 +78,12 @@ public sealed class SettingsWindow : Window
     private readonly TextBox _promptBox;
     private readonly TextBlock _promptStatus;
 
+    // Fallback proxy (VPN) editor
+    private readonly CheckBox  _proxyEnabledBox;
+    private readonly TextBox   _proxyBox;
+    private readonly TextBlock _proxyStatus;
+    private readonly Button    _proxyTestBtn;
+
     public SettingsWindow()
     {
         Title                 = "⚙ Settings";
@@ -88,15 +95,12 @@ public sealed class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         CanResize             = true;
 
-        // Six services. Order = the order shown on screen.
+        // Five services. Order = the order shown on screen.
         _rows = new List<CredentialRow>
         {
             new() { Name = "jiraapitoken", Title = "Jira", Icon = "🎫", Tint = Color.FromRgb(70, 140, 250),
                     Hint = "Atlassian account e-mail + API token.",
                     IdLabel = "E-mail", PwLabel = "API token" },
-            new() { Name = "smc", Title = "SMC", Icon = "🏢", Tint = Color.FromRgb(235, 110, 110),
-                    Hint = "SMC login ID + password.",
-                    IdLabel = "ID / e-mail", PwLabel = "Password" },
             new() { Name = "primaryaccount", Title = "Outlook", Icon = "📧", Tint = Color.FromRgb(60, 160, 230),
                     Hint = "Outlook mailbox login. IBM Cloud also reads its one-time-password e-mails from this mailbox.",
                     IdLabel = "E-mail", PwLabel = "Password" },
@@ -120,7 +124,8 @@ public sealed class SettingsWindow : Window
                     row.Sources.Add(other);
         }
 
-        _storeOk = SecureCredentialStore.Status == SecureStoreStatus.Ok;
+        // my_credentials.dat is optional: Missing is fine (Save creates it). A damaged file is backed up and replaced by Save.
+        _storeOk = true;
         bool storeOk = _storeOk;
 
         var root = new StackPanel { Margin = new Thickness(24, 20, 24, 16), Spacing = 12 };
@@ -145,18 +150,20 @@ public sealed class SettingsWindow : Window
             TextWrapping = TextWrapping.Wrap,
         });
 
-        root.Children.Add(MakeInfoPill("🔒  Saved encrypted in Credentials\\my_credentials.dat.  " +
-                                       "A password field left empty keeps the saved password."));
+        root.Children.Add(MakeInfoPill("🔒  Saved encrypted in Credentials\\my_credentials.dat (created when you press Save).  " +
+                                       "A password field left empty keeps the saved password. " +
+                                       "The AI keys (Azure, Google) are in the app's own file and are not needed here."));
 
         _messageLabel = new TextBlock
         {
             FontSize     = 12,
             Foreground   = ColError,
             TextWrapping = TextWrapping.Wrap,
-            IsVisible    = !storeOk,
-            Text         = storeOk ? "" : SecureCredentialStore.StatusMessage +
-                           "  Credentials cannot be saved, so the file is not overwritten. " +
-                           "Restore Credentials\\my_credentials.dat from your original release and restart the app.",
+            IsVisible    = SecureCredentialStore.Status == SecureStoreStatus.Corrupt,
+            Text         = SecureCredentialStore.Status == SecureStoreStatus.Corrupt
+                           ? SecureCredentialStore.StatusMessage +
+                             "  When you press Save, this file is replaced by a new one (a backup copy is kept next to it)."
+                           : "",
         };
         _messageLabel.Margin = new Thickness(24, 8, 24, 0);   // shown in the fixed footer, not in the scroll area
 
@@ -171,6 +178,68 @@ public sealed class SettingsWindow : Window
             root.Children.Add(BuildCard(row, storeOk));
             ApplyReuseState(row);
         }
+
+        // ── Section: network (fallback proxy for the VPN) ─────────────────────
+        root.Children.Add(MakeSectionLabel("NETWORK"));
+
+        var proxyCard  = MakeCard();
+        var proxyStack = new StackPanel { Spacing = 8 };
+        proxyCard.Child = proxyStack;
+
+        proxyStack.Children.Add(new TextBlock
+        {
+            Text       = "Manual proxy",
+            FontSize   = 15,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = TxtBright,
+        });
+        proxyStack.Children.Add(new TextBlock
+        {
+            Text = "When ticked, the app sends its network calls (AI, Jira, Box, ...) through this proxy FIRST. " +
+                   "If the proxy does not work (not reachable, refuses, 503), the app drops back to the normal order: " +
+                   "the automatic Windows proxy lookup, then the VPN rules. " +
+                   "Internal hosts on the Windows bypass list stay direct. Works with or without a VPN. " +
+                   "Use it when the AI answers \"503 ... Web Page Blocked\" on the VPN (for example GlobalProtect at home), " +
+                   "because Windows may have no proxy set there. Used from the next message on.",
+            FontSize     = 12,
+            Foreground   = TxtBody,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        _proxyEnabledBox = new CheckBox
+        {
+            Content   = "Use the manual proxy first",
+            FontSize  = 13,
+            Foreground = TxtBright,
+            IsChecked = VpnFallbackProxyStore.EnabledFlag,
+        };
+        proxyStack.Children.Add(_proxyEnabledBox);
+
+        _proxyBox = MakeTextBox(VpnFallbackProxyStore.DefaultAddress, true);
+        _proxyBox.Text = VpnFallbackProxyStore.Address;
+        proxyStack.Children.Add(_proxyBox);
+
+        _proxyTestBtn = new Button
+        {
+            Content      = "🔎  Test this proxy",
+            FontSize     = 12,
+            Padding      = new Thickness(14, 6, 14, 6),
+            CornerRadius = new CornerRadius(8),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        UiTheme.StyleButton(_proxyTestBtn, LlmChatWindow.BgAiBubble, TxtBright,
+            hoverBackground: LlmChatWindow.BgHoverItem, pressedBackground: LlmChatWindow.BgActiveItem,
+            borderBrush: LlmChatWindow.ColDivider);
+        _proxyTestBtn.Click += (_, _) => TestProxyAsync();
+        proxyStack.Children.Add(_proxyTestBtn);
+
+        _proxyStatus = new TextBlock { FontSize = 12, Foreground = TxtBody, TextWrapping = TextWrapping.Wrap };
+        proxyStack.Children.Add(_proxyStatus);
+        root.Children.Add(proxyCard);
+
+        _proxyBox.TextChanged += (_, _) => UpdateProxyStatus();
+        _proxyEnabledBox.IsCheckedChanged += (_, _) => UpdateProxyStatus();
+        UpdateProxyStatus();
 
         // ── Section: additional system prompt ─────────────────────────────────
         root.Children.Add(MakeSectionLabel("AI BEHAVIOUR"));
@@ -575,6 +644,68 @@ public sealed class SettingsWindow : Window
             : $"{len:N0} / {AdditionalPromptStore.MaxLength:N0} characters. Added after the built-in prompt when you press Save.";
     }
 
+    // ── Fallback proxy ────────────────────────────────────────────────────────
+
+    private void UpdateProxyStatus()
+    {
+        string text = (_proxyBox.Text ?? "").Trim();
+        bool on = _proxyEnabledBox.IsChecked == true;
+        _proxyBox.IsEnabled = true;
+
+        if (text.Length == 0)
+        {
+            _proxyStatus.Foreground = on ? ColError : TxtBody;
+            _proxyStatus.Text = on ? "The box is ticked but the address is empty: enter the proxy address, or untick the box."
+                                   : "Manual proxy is off. The automatic Windows proxy lookup is used.";
+            _proxyTestBtn.IsEnabled = false;
+        }
+        else if (!VpnFallbackProxyStore.TryParse(text, out Uri? u, out string error))
+        {
+            _proxyStatus.Foreground = ColError;
+            _proxyStatus.Text = "This is not a usable proxy address: " + error;
+            _proxyTestBtn.IsEnabled = false;
+        }
+        else
+        {
+            _proxyStatus.Foreground = TxtBody;
+            _proxyStatus.Text = on
+                ? "ON: will be saved as " + VpnFallbackProxyStore.Format(u!) + " and used first when you press Save."
+                : "OFF: the address " + VpnFallbackProxyStore.Format(u!) + " is kept but not used (the automatic Windows proxy lookup is used).";
+            _proxyTestBtn.IsEnabled = true;
+        }
+    }
+
+    /// <summary>Tries a real request to the AI server through the typed proxy (tunnel + Windows login). Runs in the background.</summary>
+    private void TestProxyAsync()
+    {
+        if (!VpnFallbackProxyStore.TryParse(_proxyBox.Text, out Uri? proxy, out _)) return;
+
+        Uri? target = null;
+        foreach (string raw in new[] { AppConfig.AZURE_BASE, "https://www.microsoft.com/" })
+            if (Uri.TryCreate(raw, UriKind.Absolute, out Uri? t) && t.Scheme == Uri.UriSchemeHttps) { target = t; break; }
+        target ??= new Uri("https://www.microsoft.com/");
+
+        _proxyTestBtn.IsEnabled = false;
+        _proxyStatus.Foreground = TxtBody;
+        _proxyStatus.Text = $"Testing {VpnFallbackProxyStore.Format(proxy!)} -> {target.Host} ... (up to about 15 seconds)";
+
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            bool ok; string detail;
+            try { ok = VpnRouting.TestProxy(proxy!, target, out detail); }
+            catch (Exception ex) { ok = false; detail = ex.Message; }
+
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                _proxyTestBtn.IsEnabled = true;
+                _proxyStatus.Foreground = ok ? new SolidColorBrush(ColOkColor) : ColError;
+                _proxyStatus.Text = ok
+                    ? $"✔ The proxy works: it carried a test request to {target.Host} ({detail}). Press Save to use it."
+                    : $"✘ The proxy does NOT work from here: {detail}";
+            });
+        });
+    }
+
     // ── Save ──────────────────────────────────────────────────────────────────
 
     /// <summary>Returns an error text when the "Same as ..." choices go around in a circle (A reuses B, B reuses A), else null.</summary>
@@ -647,6 +778,27 @@ public sealed class SettingsWindow : Window
             return;
         }
 
+        // Manual proxy: check it first, so a typo never half-saves the window.
+        string proxyText    = (_proxyBox.Text ?? "").Trim();
+        bool   proxyOn      = _proxyEnabledBox.IsChecked == true;
+        string proxyNew     = "";
+        if (proxyText.Length > 0)
+        {
+            if (!VpnFallbackProxyStore.TryParse(proxyText, out Uri? pu, out string proxyError))
+            {
+                ShowError("Manual proxy: " + proxyError);
+                return;
+            }
+            proxyNew = VpnFallbackProxyStore.Format(pu!);
+        }
+        else if (proxyOn)
+        {
+            ShowError("Manual proxy: the box is ticked but the address is empty. Enter the proxy address or untick the box.");
+            return;
+        }
+        bool proxyChanged = !string.Equals(VpnFallbackProxyStore.Address, proxyNew, StringComparison.OrdinalIgnoreCase)
+                            || VpnFallbackProxyStore.EnabledFlag != proxyOn;
+
         if (_storeOk)
         {
             try
@@ -678,6 +830,22 @@ public sealed class SettingsWindow : Window
             SessionFileLogger.Log(additional.Length == 0
                 ? "Settings: additional prompt removed."
                 : $"Settings: additional prompt saved ({additional.Length} characters).");
+        }
+
+        if (proxyChanged)
+        {
+            try
+            {
+                VpnFallbackProxyStore.Save(proxyNew, proxyOn);
+                VpnRouting.ForgetProxyProbes();   // the next call looks again with the new proxy
+            }
+            catch (Exception ex)
+            {
+                SessionFileLogger.LogException("Settings: could not save the manual proxy", ex);
+                ShowError("Everything else was saved, but the manual proxy could not be saved: " + ex.Message);
+                return;
+            }
+            SessionFileLogger.Log($"Settings: manual proxy {(proxyOn ? "ON" : "off")}, address '{proxyNew}'.");
         }
 
         Close(true);

@@ -29,13 +29,10 @@ cache_keepalive = "on"
 ; Seconds between pings (30..280, default 240).
 cache_keepalive_interval_seconds = "240"
 
-; Every service has its OWN id + password (Jira, SMC, Outlook, Teams, IBM Cloud, Box).
-; Optional: cred_<name>_usesame = "<other account name>" reuses another login (names: jiraapitoken, smc, primaryaccount, teams, ibmcloud, box).
+; Every service has its OWN id + password (Jira, Outlook, Teams, IBM Cloud, Box).
+; Optional: cred_<name>_usesame = "<other account name>" reuses another login (names: jiraapitoken, primaryaccount, teams, ibmcloud, box).
 ; Settings has a "Use login from" drop-down for this.
 
-; SMC login
-cred_smc_id = ""
-cred_smc_password = ""
 
 ; Outlook mailbox login (key name: primaryaccount). Also reads the one-time-password e-mails of IBM Cloud.
 cred_primaryaccount_id = ""

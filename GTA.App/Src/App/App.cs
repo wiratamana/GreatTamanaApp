@@ -28,6 +28,9 @@ public class App : Application
         {
             ToastNotifier.Register();
 
+            // Global Ctrl + mouse wheel zoom (50% - 300%) for every window. Must be installed before the first window loads.
+            UiZoom.Install();
+
             // ⚙ Settings switches (context_shrink, Workers). Before the window: it reads them while it builds the tool list.
             FeatureFlags.Load();
 
@@ -60,7 +63,8 @@ public class App : Application
             MemoryGovernor.Start();
 
 #if CO_WORKER_USE
-            // Encrypted credentials were loaded in Program.Main. Credentials are optional; Settings opens by itself only for a damaged file.
+            // Both encrypted files were loaded in Program.Main. app_credentials.dat = API keys (needed). my_credentials.dat = user logins (optional).
+            window.AppendLog("[Settings] " + SecureCredentialStore.AppStatusMessage, toFile: false);
             window.AppendLog("[Settings] " + SecureCredentialStore.StatusMessage, toFile: false);
             window.Opened += async (_, _) => await window.PromptForCredentialsIfNeededAsync();
 #endif

@@ -85,7 +85,7 @@ public partial class LlmChatWindow
         };
         UiTheme.StyleButton(settingsBtn, BgAiBubble, ColText,
             hoverBackground: BgHoverItem, pressedBackground: BgActiveItem, borderBrush: ColDivider);
-        ToolTip.SetTip(settingsBtn, "Enter or change the login of each service: Jira, SMC, Outlook, Teams, IBM Cloud, Box (stored encrypted)");
+        ToolTip.SetTip(settingsBtn, "Enter or change the login of each service: Jira, Outlook, Teams, IBM Cloud, Box (stored encrypted)");
         settingsBtn.Click += async (_, _) => await OpenSettingsWindowAsync();
         DockPanel.SetDock(settingsBtn, Dock.Top);
         sidebar.Children.Add(settingsBtn);

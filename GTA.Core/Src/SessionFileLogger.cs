@@ -51,6 +51,12 @@ public static class SessionFileLogger
         Log("=== Session started ===");
         Log($"Log file  : {LogFilePath}");
         Log($"Executable: {Environment.ProcessPath ?? "(unknown)"}");
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (exe != null) Log($"Exe built : {File.GetLastWriteTime(exe):yyyy-MM-dd HH:mm:ss}  ({new FileInfo(exe).Length:N0} bytes)  <- compare with the build you meant to run");
+        }
+        catch { /* informational only */ }
         Log($"Base dir  : {AppContext.BaseDirectory}");
         Log($"OS        : {Environment.OSVersion}");
         Log($".NET      : {Environment.Version}");

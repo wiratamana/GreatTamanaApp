@@ -28,12 +28,18 @@ namespace GTA.Core
 
                 long stamp = Stamp(initPath) * 31 + Stamp(secretPath);
 #if CO_WORKER_USE
-                // Encrypted Credentials\my_credentials.dat wins over the ini files (see SecureCredentialStore).
+                // Encrypted Credentials\app_credentials.dat (API keys) and Credentials\my_credentials.dat (user logins)
+                // win over the ini files (see SecureCredentialStore).
                 stamp = stamp * 31 + SecureCredentialStore.Version;
 #endif
                 if (stamp == _stamp) return _cache;
 
                 var table = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+#if CO_WORKER_USE
+                // Built-in non-sensitive defaults: the co-worker build works even when Config\init.ini is missing. Files below win.
+                foreach (var kv in CoWorkerDefaults.Values)
+                    table[kv.Key] = kv.Value;
+#endif
                 Merge(table, initPath);
                 Merge(table, secretPath);
 #if CO_WORKER_USE
@@ -62,7 +68,14 @@ namespace GTA.Core
             {
                 if (!File.Exists(path)) return;
                 foreach (var kv in ParseFlatIni(File.ReadAllLines(path)))
+                {
+#if CO_WORKER_USE
+                    // An empty value (e.g. copied from init.ini.example) must not wipe out a built-in default.
+                    if (kv.Value.Length == 0 && table.TryGetValue(kv.Key, out string? existing) && existing.Length > 0)
+                        continue;
+#endif
                     table[kv.Key] = kv.Value;
+                }
             }
             catch
             {

@@ -13,10 +13,9 @@ namespace GTA.Tools
         [ToolInfo(
             name: "search_in_dir",
             description: "Search for a text pattern across all files (or files matching a glob filter) " +
-                         "inside a directory. Returns a clean, compact listing grouped by file: " +
-                         "the file's relative path on its own line, followed by '[line_number] line text' " +
-                         "for each match. Long lines are truncated and results are capped " +
-                         "(per-file and total) to keep the response small and easy to read for an LLM. " +
+                         "inside a directory. Compact output grouped by file: the file's relative path on its own line, " +
+                         "then 'line_number: text' for each match (leading whitespace trimmed). No header, no summary. " +
+                         "Long lines are truncated and results are capped (per-file and total). " +
                          "Line numbers are 0-based (the first line of each file is index 0). " +
                          "'path' can also be a single FILE: then only that file is searched ('filter' and " +
                          "'recursive' are ignored). Text encodings: UTF-8 (with/without BOM), UTF-16/UTF-32 LE " +
@@ -248,9 +247,9 @@ namespace GTA.Tools
             catch (Exception ex) { return $"Error: Unexpected error while enumerating '{dirPath}': {ex.Message}"; }
 
             if (files.Count == 0)
-                return noteLine + $"No files found in '{dirPath}' matching filter '{filter}' " +
-                       $"(understood as: {glob.Describe()}; {scanned} file(s) scanned" +
-                       (recursive ? ", sub-directories included" : ", top folder only") + "). " +
+                return noteLine + $"No files match filter '{filter}' in '{dirPath}' " +
+                       $"({glob.Describe()}; {scanned} scanned" +
+                       (recursive ? "" : ", top folder only") + "). " +
                        GlobFilter.SupportedSyntax;
 
             var sb         = new StringBuilder();
@@ -328,9 +327,8 @@ namespace GTA.Tools
 
                 string rel = Path.GetRelativePath(dirPath, file);
 
-                if (sb.Length > 0) sb.Append('\n');
                 sb.Append(rel);
-                if (decodedAs != null) sb.Append("  [").Append(decodedAs).Append(']');
+                if (decodedAs != null) sb.Append(" [").Append(decodedAs).Append(']');
                 sb.Append('\n');
 
                 foreach (var (idx, text) in fileHits)
@@ -339,26 +337,26 @@ namespace GTA.Tools
                     if (line.Length > maxLineLen)
                         line = line.Substring(0, maxLineLen) + "…";
 
-                    sb.Append('[').Append(idx).Append("] ").Append(line).Append('\n');
+                    sb.Append(idx).Append(": ").Append(line).Append('\n');
                 }
 
                 int remaining = fileMatchCount - fileHits.Count;
                 if (remaining > 0)
-                    sb.Append("... ").Append(remaining).Append(" more match(es) in this file\n");
+                    sb.Append("... ").Append(remaining).Append(" more\n");
             }
 
             string skippedNote = skippedDirs.Count > 0
-                ? $"\nWARNING: {skippedDirs.Count} folder(s) could not be read and were skipped."
+                ? $"\nWARNING: {skippedDirs.Count} folder(s) unreadable, skipped."
                 : string.Empty;
 
             if (totalHits == 0)
-                return noteLine + $"No matches found for \"{query}\" in '{dirPath}' (filter: {filter}; {files.Count} file(s) searched)." +
+                return noteLine + $"No matches ({files.Count} files searched)." +
                        skippedNote + (noMatchHint != null ? "\n" + noMatchHint : string.Empty);
 
-            string header = $"Found {totalHits} match(es) in {totalFiles} file(s) for \"{query}\" (filter: {filter})" +
-                             (truncatedGlobally ? $" — stopped early at max_total_matches={maxTotal}" : "") + ":\n\n";
+            // Compact: no header. Only a stop-early warning is kept, because the result is incomplete then.
+            string stopNote = truncatedGlobally ? $"... stopped at max_total_matches={maxTotal}" : string.Empty;
 
-            return noteLine + header + sb.ToString() + skippedNote;
+            return noteLine + sb.ToString() + stopNote + skippedNote;
         }
 
         // ── Single-file mode (path points to a file, not a directory) ──────────────
@@ -429,23 +427,24 @@ namespace GTA.Tools
             }
 
             if (matchCount == 0)
-                return $"No matches found for \"{query}\" in file '{Path.GetFileName(file)}' ({lineNo} line(s), {encName}).";
+                return $"No matches ({lineNo} lines).";
 
+            // Compact: no header. Encoding is only mentioned when it is not plain UTF-8.
             var sb = new StringBuilder();
-            sb.Append($"Found {matchCount} match(es) in file '{Path.GetFileName(file)}' for \"{query}\" ({lineNo} line(s), {encName}):\n\n");
+            if (encName != "UTF-8") sb.Append('[').Append(encName).Append("]\n");
             foreach (var (idx, lineText) in hits)
             {
                 string t = lineText.Trim();
                 if (t.Length > maxLineLen)
                     t = t.Substring(0, maxLineLen) + "…";
-                sb.Append('[').Append(idx).Append("] ").Append(t).Append('\n');
+                sb.Append(idx).Append(": ").Append(t).Append('\n');
             }
 
             int remaining = matchCount - hits.Count;
             if (remaining > 0)
-                sb.Append("... ").Append(remaining).Append(" more match(es) in this file\n");
+                sb.Append("... ").Append(remaining).Append(" more\n");
 
-            return sb.ToString();
+            return sb.ToString().TrimEnd('\n');
         }
 
         // ── Text decoding (shared by file mode and directory mode) ─────────────────

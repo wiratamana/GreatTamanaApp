@@ -33,9 +33,11 @@ internal static class Program
             return 2;
         }
 #if CO_WORKER_USE
-        // Decrypt Credentials\my_credentials.dat into memory. Never throws; a bad file is reported in Settings.
+        // Decrypt Credentials\app_credentials.dat (API keys) and Credentials\my_credentials.dat (user logins, optional) into memory.
+        // Never throws; a bad file is reported in the log / Settings.
         SecureCredentialStore.Load();
-        SessionFileLogger.Log($"Secure credential store: {SecureCredentialStore.Status} ({SecureCredentialStore.StatusMessage})");
+        SessionFileLogger.Log($"App credential file: {SecureCredentialStore.AppStatus} ({SecureCredentialStore.AppStatusMessage})");
+        SessionFileLogger.Log($"User credential file: {SecureCredentialStore.Status} ({SecureCredentialStore.StatusMessage})");
 #endif
 
 

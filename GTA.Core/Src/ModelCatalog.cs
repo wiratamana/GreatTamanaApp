@@ -20,9 +20,8 @@ namespace GTA.Core
             new("Claude Sonnet 5.5", AppConfig.MODEL,        ModelProvider.Claude),
             new("Claude Haiku 5.5",  "claude-haiku-5-5",     ModelProvider.Claude),
             new("GPT 6.1 Sol",       AppConfig.GPT_MODEL,    ModelProvider.Gpt),
-            new("Gemini 4 Carbon",   AppConfig.GEMINI_MODEL, ModelProvider.Gemini),
-            new("Gemini 4 Neon",     "gemini-4-neon",        ModelProvider.Gemini),
-            new("Gemini 4 Hydrogen", "gemini-4-hydrogen",    ModelProvider.Gemini),
+            new("Gemini 4 Neon",     AppConfig.GEMINI_MODEL, ModelProvider.Gemini),
+            new("Gemini Helium",     "gemini-helium",        ModelProvider.Gemini),
         };
 
         public static ModelOption Default => All[0];
@@ -32,7 +31,7 @@ namespace GTA.Core
         /// <summary>
         /// Finds a model from a display name, a model id (a leading "models/" is ignored), a short name
         /// ("claude", "gpt", "gemini", "haiku", "neon" ...), or an OLD saved backend name
-        /// ("Claude", "GPT (gpt-6.1-sol)", "Gemini (gemini-4-carbon)"). Returns null when nothing matches.
+        /// ("Claude", "GPT (gpt-6.1-sol)", "Gemini (gemini-4-neon)"). Returns null when nothing matches.
         /// </summary>
         public static ModelOption? TryResolve(string? name)
         {

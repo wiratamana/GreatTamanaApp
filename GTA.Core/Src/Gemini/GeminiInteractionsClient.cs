@@ -401,7 +401,7 @@ namespace GTA.Core
                 KeepAlivePingTimeout           = TimeSpan.FromSeconds(15),
                 EnableMultipleHttp2Connections = false,
             };
-            return new HttpClient(handler)
+            return new HttpClient(new VpnFailoverHandler(handler))
             {
                 Timeout               = Timeout.InfiniteTimeSpan,   // timeouts are handled per request
                 DefaultRequestVersion = HttpVersion.Version20,

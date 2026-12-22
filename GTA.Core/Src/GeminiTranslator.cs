@@ -742,7 +742,7 @@ namespace GTA.Core
         /// <summary>
         /// read_video returns a block { type:"video", source:{ type:"file_uri", media_type, uri, fps?, start_offset_sec?, end_offset_sec? } }.
         /// A function response can only carry text, so each video goes into the same user turn as an extra fileData part
-        /// (verified against gemini-4-carbon: functionResponse parts first, then the fileData part, with videoMetadata).
+        /// (verified against gemini-4-carbon (old model): functionResponse parts first, then the fileData part, with videoMetadata).
         /// </summary>
         private static void CollectVideoParts(JsonNode? toolResultContent, JsonArray into)
         {
@@ -1102,7 +1102,7 @@ namespace GTA.Core
                 KeepAlivePingDelay          = TimeSpan.FromSeconds(30),
                 KeepAlivePingTimeout        = TimeSpan.FromSeconds(15),
             };
-            return new HttpClient(handler)
+            return new HttpClient(new VpnFailoverHandler(handler))
             {
                 Timeout               = Timeout.InfiniteTimeSpan,
                 DefaultRequestVersion = HttpVersion.Version20,

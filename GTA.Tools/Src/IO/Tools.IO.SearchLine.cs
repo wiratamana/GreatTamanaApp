@@ -12,9 +12,9 @@ namespace GTA.Tools
         [ToolTag("essential")]
         [ToolInfo(
             name: "search_line",
-            description: "Search for text in ONE file and return every matching line with its 0-based index. " +
-                         "Similar to the VS Code search function. " +
-                         "Returns all matches or 'No matches found' when nothing is found. " +
+            description: "Search for text in ONE file and return every matching line with its 0-based index, " +
+                         "in compact form: 'index: text' (leading whitespace of each line is trimmed, long lines are cut). " +
+                         "Returns 'No matches found' when nothing is found. " +
                          "Line numbers are 0-based (the first line of the file is index 0). " +
                          "The search is forgiving: grep-style parameter names ('pattern', 'query', 'regex', ...) are accepted " +
                          "instead of 'content'; if the literal text finds nothing but it looks like a regex (e.g. 'a|b|foo.*bar') " +
@@ -47,16 +47,17 @@ namespace GTA.Tools
             required: false)]
         [Parameter(index: 5, name: "context_lines",
             type: "integer",
-            description: "Number of lines to show before and after each match (0-10). Defaults to 0. With context, a match is shown as " +
-                         "'[012]: text', a context line as '[011]- text', and separate blocks are divided by '--'.",
+            description: "Number of lines to show before and after each match (0-10). Defaults to 0. Use a small value (1-3): " +
+                         "every match prints a whole block. With context, a match is shown as '12: text', a context line as '11- text', " +
+                         "and separate blocks are divided by '--'.",
             required: false)]
         [Parameter(index: 6, name: "max_matches",
             type: "integer",
-            description: "Maximum number of matching lines to show. Extra matches are only counted. Defaults to 200.",
+            description: "Maximum number of matching lines to show. Extra matches are only counted. Defaults to 200 (20 when context_lines > 0).",
             required: false)]
         [Parameter(index: 7, name: "max_line_length",
             type: "integer",
-            description: "Lines longer than this are cut with '…' (useful for minified files). Defaults to 1000 characters.",
+            description: "Lines longer than this are cut with '…'. Defaults to 300 characters.",
             required: false)]
         public static object SearchLine(JsonObject input)
         {
@@ -87,8 +88,9 @@ namespace GTA.Tools
             int context = ToolsIOHelpers.TryGetInt(input["context_lines"], out int cl) ? cl : 0;
             context = Math.Clamp(context, 0, 10);
 
-            int maxMatches = ToolsIOHelpers.TryGetInt(input["max_matches"], out int mm) && mm > 0 ? mm : 200;
-            int maxLineLen = ToolsIOHelpers.TryGetInt(input["max_line_length"], out int mll) && mll > 0 ? mll : 1000;
+            // With context, every match prints a whole block, so the default match limit is much lower.
+            int maxMatches = ToolsIOHelpers.TryGetInt(input["max_matches"], out int mm) && mm > 0 ? mm : (context > 0 ? 20 : 200);
+            int maxLineLen = ToolsIOHelpers.TryGetInt(input["max_line_length"], out int mll) && mll > 0 ? mll : 300;
 
             err = ToolsIOHelpers.ReadLines(path, out List<string> lines, out _);
             if (err != null) return err;
@@ -172,24 +174,24 @@ namespace GTA.Tools
                        (hints.Count > 0 ? "\n" + string.Join("\n", hints) : string.Empty);
             }
 
-            int idxPad = Math.Max(lines.Count >= 1000 ? 4 : 3, (lines.Count - 1).ToString().Length);
-
-            string Cut(string s) => s.Length > maxLineLen ? s.Substring(0, maxLineLen) + "…" : s;
+            // Compact output: no header, no padding, no indent. Leading whitespace of each line is dropped to save tokens.
+            string Cut(string s)
+            {
+                s = s.Trim();
+                return s.Length > maxLineLen ? s.Substring(0, maxLineLen) + "…" : s;
+            }
 
             var sb = new StringBuilder();
             sb.Append(noteLine);
 
             int shown = Math.Min(matches.Count, maxMatches);
-            sb.AppendLine(shown < matches.Count
-                ? $"Found {matches.Count} match(es) for \"{query}\" — showing the first {shown}:"
-                : $"Found {matches.Count} match(es) for \"{query}\":");
 
             if (context == 0)
             {
                 for (int m = 0; m < shown; m++)
                 {
                     int idx = matches[m];
-                    sb.Append("  [").Append(idx.ToString().PadLeft(idxPad, '0')).Append("] ").AppendLine(Cut(lines[idx]));
+                    sb.Append(idx).Append(": ").Append(Cut(lines[idx])).Append('\n');
                 }
             }
             else
@@ -203,22 +205,19 @@ namespace GTA.Tools
                     int from = Math.Max(0, matches[m] - context);
                     int to   = Math.Min(lines.Count - 1, matches[m] + context);
                     if (from <= lastPrinted) from = lastPrinted + 1;   // overlapping blocks are merged
-                    else if (lastPrinted >= 0) sb.AppendLine("  --");
+                    else if (lastPrinted >= 0) sb.Append("--\n");
                     if (from > to) continue;
 
                     for (int i = from; i <= to; i++)
-                    {
-                        sb.Append("  [").Append(i.ToString().PadLeft(idxPad, '0')).Append(']')
-                          .Append(isMatch.Contains(i) ? ": " : "- ").AppendLine(Cut(lines[i]));
-                    }
+                        sb.Append(i).Append(isMatch.Contains(i) ? ": " : "- ").Append(Cut(lines[i])).Append('\n');
                     lastPrinted = to;
                 }
             }
 
             if (shown < matches.Count)
-                sb.AppendLine($"  ... {matches.Count - shown} more match(es) not shown (raise max_matches or make the search more specific).");
+                sb.Append($"... {matches.Count - shown} more of {matches.Count} matches not shown (raise max_matches or narrow the search).");
 
-            return sb.ToString();
+            return sb.ToString().TrimEnd('\n');
         }
     }
 }

@@ -236,6 +236,29 @@ namespace GTA.Core
                         logger.LogWarning(
                             $"[Retry {attempt}/{AppConfig.MAX_RETRIES}] HTTP {(int)response.StatusCode}");
 
+                        // WHO sent this 503/502/504? Log the route, the interesting headers and the start of the body, so a failure on
+                        // another PC (VPN, firewall, Azure capacity) can be told apart from the log alone.
+                        try
+                        {
+                            string route = response.RequestMessage?.RequestUri is Uri ru && SystemProxy.GetProxyUri(ru) is Uri pu ? $"via proxy {pu.Host}:{pu.Port}" : "DIRECT (no proxy)";
+                            string hdrs = string.Join("; ", response.Headers.Concat(response.Content.Headers)
+                                .Where(h => h.Key.Equals("Server", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("Via", StringComparison.OrdinalIgnoreCase) ||
+                                            h.Key.Equals("Retry-After", StringComparison.OrdinalIgnoreCase) || h.Key.StartsWith("x-ms-", StringComparison.OrdinalIgnoreCase) ||
+                                            h.Key.StartsWith("x-azure", StringComparison.OrdinalIgnoreCase) || h.Key.StartsWith("apim", StringComparison.OrdinalIgnoreCase) ||
+                                            h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) || h.Key.StartsWith("x-request-id", StringComparison.OrdinalIgnoreCase))
+                                .Select(h => h.Key + "=" + string.Join(",", h.Value)));
+                            string body = await response.Content.ReadAsStringAsync();
+                            if (body.Length > 600) body = body[..600] + "…";
+                            if (response.RequestMessage?.RequestUri is Uri blockUri)
+                            {
+                                string? ctype = response.Content.Headers.ContentType?.MediaType;
+                                if (VpnRouting.NoteBlockPage(blockUri, ctype, body, out string blockOutcome))
+                                    logger.LogWarning($"[Network] {blockUri.Host} answered with a firewall BLOCK PAGE (not the API). Route was: {VpnRouting.Explain(blockUri)} | Result: {blockOutcome}");
+                            }
+                            logger.LogInfo($"[Retry {attempt}] {response.RequestMessage?.RequestUri?.Host} route: {VpnMonitor.Current} | {route} | headers: {hdrs} | body: {body.Replace('\r', ' ').Replace('\n', ' ')}");
+                        }
+                        catch (Exception diagEx) { logger.LogInfo("[Retry] could not read the error response: " + diagEx.Message); }
+
                         // No partial text to preserve — retry the exact same request.
                         activeMessages = messages;
                         partialTexts   = null;
@@ -826,7 +849,7 @@ namespace GTA.Core
                     return await RaceConnectAsync(context.DnsEndPoint, logger, ct);
                 }
             };
-            return new HttpClient(handler)
+            return new HttpClient(new VpnFailoverHandler(handler))
             {
                 Timeout = Timeout.InfiniteTimeSpan
             };

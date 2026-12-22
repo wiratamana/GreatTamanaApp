@@ -79,7 +79,7 @@ namespace GTA.Core
 
         // ── Gemini ──
         public static string GEMINI_API_KEY => InitSettings.Get("gemini_api_key");
-        public const string GEMINI_MODEL          = "gemini-4-carbon";
+        public const string GEMINI_MODEL          = "gemini-4-neon";
         public const string GEMINI_DEFAULT_EFFORT = "medium";
 
         // ── Proxy: nothing is configured. See SystemProxy / ProxyBridge (Windows system proxy + current Windows login). ──
@@ -121,7 +121,7 @@ namespace GTA.Core
         public const int MAX_CONNECT_RETRIES = 555;
         public const int CONNECT_RETRY_DELAY_MS = 300;
         /// <summary>
-        /// Bounds wait for Gemini response headers. Unlike Claude, gemini-4-carbon (especially with thinking_level='high'
+        /// Bounds wait for Gemini response headers. Unlike Claude, gemini-4-neon (especially with thinking_level='high'
         /// or 200k+ token context) frequently queues/prefills for 60-180s before sending HTTP 200 headers; cutting it off
         /// at 90s aborts valid calls right before they answer, triggers 3x90s retries, and expires the 5-minute cache.
         /// </summary>

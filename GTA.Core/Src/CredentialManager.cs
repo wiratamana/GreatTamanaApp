@@ -25,9 +25,6 @@ public enum AccountKind
 
     /// <summary>Box login (own e-mail + password). Falls back to the old <see cref="TeamsBox"/> entry when not set.</summary>
     Box,
-
-    /// <summary>SMC login (own ID + password).</summary>
-    Smc,
 }
 
 /// <summary>One loaded (Id, Password) pair. ToString() never prints the password.</summary>

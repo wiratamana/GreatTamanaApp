@@ -930,7 +930,7 @@ namespace GTA.Core
                 UseProxy = true,
                 DefaultProxyCredentials = CredentialCache.DefaultCredentials,
             };
-            return new HttpClient(handler) { Timeout = timeout };
+            return new HttpClient(new VpnFailoverHandler(handler)) { Timeout = timeout };
         }
 
         /// <summary>Extract a human-readable error message from an Azure OpenAI error body.</summary>

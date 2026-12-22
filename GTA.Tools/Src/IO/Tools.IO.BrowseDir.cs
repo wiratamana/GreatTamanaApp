@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -10,10 +10,9 @@ namespace GTA.Tools
         [ToolTag("essential", "bootstrap")]
         [ToolInfo(
             name: "browse_dir",
-            description: "List all files and folders inside a directory, similar to the Linux 'ls' command. " +
-                         "Folders are shown as [folder] 'Name' and files as [file] 'Name'. " +
-                         "Entries are sorted: all folders first (A–Z), then all files (A–Z). " +
-                         "Pass details=true to also show file sizes and last-write timestamps.")]
+            description: "List files and folders inside a directory, similar to the Linux 'ls' command. " +
+                         "Compact output: a '- folder:' section then a '- file:' section, one name per line (A–Z, empty sections omitted). " +
+                         "Pass details=true to also append file size and last-write timestamp after each file name.")]
         [Parameter(index: 0, name: "path",
             type: "string",
             description: "Full absolute Windows path of the directory to browse (e.g. C:\\project\\src).",
@@ -41,29 +40,29 @@ namespace GTA.Tools
                     return $"Directory is empty: {path}";
 
                 var sb = new StringBuilder();
-                sb.AppendLine($"Contents of: {path}");
-                sb.AppendLine();
 
-                foreach (string dir in dirs)
-                    sb.AppendLine($"  [folder] '{Path.GetFileName(dir)}'");
-
-                foreach (string file in files)
+                if (dirs.Length > 0)
                 {
-                    if (details)
-                    {
-                        var fi      = new FileInfo(file);
-                        string size = ToolsIOHelpers.FormatBytes(fi.Length);
-                        string date = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm");
-                        sb.AppendLine($"  [file]   '{Path.GetFileName(file)}'   {size}   {date}");
-                    }
-                    else
-                    {
-                        sb.AppendLine($"  [file]   '{Path.GetFileName(file)}'");
-                    }
+                    sb.Append("- folder:");
+                    foreach (string dir in dirs)
+                        sb.Append('\n').Append(Path.GetFileName(dir));
                 }
 
-                sb.AppendLine();
-                sb.Append($"  {dirs.Length} folder(s), {files.Length} file(s)");
+                if (files.Length > 0)
+                {
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append("- file:");
+                    foreach (string file in files)
+                    {
+                        sb.Append('\n').Append(Path.GetFileName(file));
+                        if (details)
+                        {
+                            var fi = new FileInfo(file);
+                            sb.Append(' ').Append(ToolsIOHelpers.FormatBytes(fi.Length))
+                              .Append(' ').Append(fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+                        }
+                    }
+                }
 
                 return sb.ToString();
             }
