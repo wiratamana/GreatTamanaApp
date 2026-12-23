@@ -740,9 +740,9 @@ namespace GTA.Core
         }
 
         /// <summary>
-        /// read_video returns a block { type:"video", source:{ type:"file_uri", media_type, uri, fps?, start_offset_sec?, end_offset_sec? } }.
-        /// A function response can only carry text, so each video goes into the same user turn as an extra fileData part
-        /// (verified against gemini-4-carbon (old model): functionResponse parts first, then the fileData part, with videoMetadata).
+        /// read_video returns a block { type:"video", source:{ type:"file_uri"|"base64", media_type, uri|data, fps?, start_offset_sec?, end_offset_sec? } }.
+        /// A function response can only carry text, so each video goes into the same user turn as an extra fileData or inlineData part
+        /// (verified against Gemini generateContent: functionResponse parts first, then the video part, with videoMetadata).
         /// </summary>
         private static void CollectVideoParts(JsonNode? toolResultContent, JsonArray into)
         {
@@ -752,19 +752,39 @@ namespace GTA.Core
             {
                 if (b?["type"]?.GetValue<string>() != "video") continue;
 
-                JsonNode? src = b["source"];
-                string? uri   = src?["uri"]?.GetValue<string>();
-                if (string.IsNullOrEmpty(uri)) continue;
+                JsonNode? src     = b["source"];
+                string?   srcType = src?["type"]?.GetValue<string>();
+                string    mime    = src?["media_type"]?.GetValue<string>() ?? "video/mp4";
 
-                var part = new JsonObject
+                JsonObject part;
+                if (srcType == "base64")
                 {
-                    ["fileData"] = new JsonObject
-                    {
-                        ["mimeType"] = src?["media_type"]?.GetValue<string>() ?? "video/mp4",
-                        ["fileUri"]  = uri,
-                    },
-                };
+                    string? data = src?["data"]?.GetValue<string>();
+                    if (string.IsNullOrEmpty(data)) continue;
 
+                    part = new JsonObject
+                    {
+                        ["inlineData"] = new JsonObject
+                        {
+                            ["mimeType"] = mime,
+                            ["data"]     = data,
+                        },
+                    };
+                }
+                else
+                {
+                    string? uri = src?["uri"]?.GetValue<string>();
+                    if (string.IsNullOrEmpty(uri)) continue;
+
+                    part = new JsonObject
+                    {
+                        ["fileData"] = new JsonObject
+                        {
+                            ["mimeType"] = mime,
+                            ["fileUri"]  = uri,
+                        },
+                    };
+                }
                 var meta = new JsonObject();
                 if (TryNumber(src?["fps"],              out double fps))   meta["fps"]         = fps;
                 if (TryNumber(src?["start_offset_sec"], out double start)) meta["startOffset"] = SecondsText(start);

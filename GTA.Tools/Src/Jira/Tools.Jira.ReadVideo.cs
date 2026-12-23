@@ -138,19 +138,33 @@ namespace GTA.Tools
 
             try
             {
-                var (fileUri, fileName) = GeminiVideoHelper.UploadAsync(
-                    tempFile, mimeType, apiKey,
-                    s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
+                bool hasValidMagic = ToolsGeminiReadVideo.SniffVideoContainer(tempFile, mimeType, out string effectiveMime);
+                mimeType = effectiveMime;
 
-                GeminiVideoHelper.WaitForActiveAsync(
-                    fileName, apiKey,
-                    maxWaitMs,
-                    s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
+                string? answer;
+                try
+                {
+                    var (fileUri, fileName) = GeminiVideoHelper.UploadAsync(
+                        tempFile, mimeType, apiKey,
+                        s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
 
-                string? answer = GeminiVideoHelper.AskAsync(
-                    fileUri, mimeType, prompt, GeminiVideoHelper.ProModel, apiKey,
-                    s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
+                    GeminiVideoHelper.WaitForActiveAsync(
+                        fileName, apiKey,
+                        maxWaitMs,
+                        s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
 
+                    answer = GeminiVideoHelper.AskAsync(
+                        fileUri, mimeType, prompt, GeminiVideoHelper.ProModel, apiKey,
+                        s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
+                }
+                catch (GeminiFileProcessingFailedException)
+                    when (videoBytes.Length <= GeminiVideoHelper.MaxInlineVideoBytes && hasValidMagic)
+                {
+                    diagLog.AppendLine("    Files API reported FAILED — retrying with inline video payload…");
+                    answer = GeminiVideoHelper.AskInlineAsync(
+                        videoBytes, mimeType, prompt, GeminiVideoHelper.ProModel, apiKey,
+                        s => diagLog.AppendLine(s)).GetAwaiter().GetResult();
+                }
                 if (string.IsNullOrWhiteSpace(answer))
                     return $"⚠️ jira_read_video — Gemini returned an empty response for '{url}' " +
                            $"({sizeInfo}).\n\nDiagnostic log:\n{diagLog}";

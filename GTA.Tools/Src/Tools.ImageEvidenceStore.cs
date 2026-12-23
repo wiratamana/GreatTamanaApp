@@ -104,9 +104,27 @@ public static class ImageEvidenceStore
                     for (int i = 0; i < blocks.Count; i++)
                     {
                         JsonNode? item = blocks[i];
-                        if (item?["type"]?.GetValue<string>() != "image") continue;
+                        string? itemType = item?["type"]?.GetValue<string>();
 
-                        JsonNode? source = item["source"];
+                        if (itemType == "video")
+                        {
+                            JsonNode? vsrc = item!["source"];
+                            if (vsrc?["type"]?.GetValue<string>() == "base64")
+                            {
+                                string? vdata = vsrc["data"]?.GetValue<string>();
+                                if (!string.IsNullOrEmpty(vdata))
+                                {
+                                    long approxBytes = (long)vdata.Length * 3 / 4;
+                                    vsrc["data"] = $"[inline video omitted, ~{FormatBytes(approxBytes)}]";
+                                    changed = true;
+                                }
+                            }
+                            continue;
+                        }
+
+                        if (itemType != "image") continue;
+
+                        JsonNode? source = item!["source"];
                         if (source?["type"]?.GetValue<string>() != "base64") continue;
 
                         string? data      = source["data"]?.GetValue<string>();

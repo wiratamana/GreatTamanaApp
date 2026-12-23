@@ -1090,17 +1090,21 @@ namespace GTA.Builder
                     }
                     else if (type == "video")
                     {
-                        // read_video: Files API uri. fps / clip become the Interactions "processing" object (static mode).
-                        JsonNode? src  = b?["source"];
-                        string    mime = src?["media_type"]?.GetValue<string>() ?? "video/mp4";
+                        // read_video: Files API uri or inline base64 fallback. fps / clip become the Interactions "processing" object (static mode).
+                        JsonNode? src     = b?["source"];
+                        string?   srcType = src?["type"]?.GetValue<string>();
+                        string    mime    = src?["media_type"]?.GetValue<string>() ?? "video/mp4";
                         if (mime == "video/quicktime") mime = "video/mov";   // the spelling the Interactions API lists for .mov
 
                         var video = new JsonObject
                         {
                             ["type"]      = "video",
-                            ["uri"]       = src?["uri"]?.GetValue<string>() ?? "",
                             ["mime_type"] = mime,
                         };
+                        if (srcType == "base64")
+                            video["data"] = src?["data"]?.GetValue<string>() ?? "";
+                        else
+                            video["uri"]  = src?["uri"]?.GetValue<string>() ?? "";
 
                         var processing = new JsonObject { ["type"] = "static" };
                         if (TryNumber(src?["fps"],              out double fps))   processing["fps"]          = fps;

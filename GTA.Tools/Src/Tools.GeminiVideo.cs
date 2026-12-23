@@ -10,9 +10,29 @@ using System.Threading.Tasks;
 
 namespace GTA.Tools
 {
+    /// <summary>
+    /// Thrown when Gemini's Files API accepts an upload but its background processor reports state=FAILED
+    /// (for example: WebM clips shorter than 0.5 s, or container quirks that inline decoding still handles).
+    /// </summary>
+    internal sealed class GeminiFileProcessingFailedException : Exception
+    {
+        public string? ErrorCode    { get; }
+        public string? ErrorMessage { get; }
+
+        public GeminiFileProcessingFailedException(string message, string? errorCode = null, string? errorMessage = null)
+            : base(message)
+        {
+            ErrorCode    = errorCode;
+            ErrorMessage = errorMessage;
+        }
+    }
+
     internal static class GeminiVideoHelper
     {
         internal static string DefaultApiKey   => GTA.Core.AppConfig.GEMINI_API_KEY;
+
+        /// <summary>Safe raw-byte ceiling for inline base64 video fallback (~16 MB base64, under Gemini's 20 MB request limit).</summary>
+        internal const long MaxInlineVideoBytes = 12L * 1024 * 1024;
 
         /// <summary>Gemini Pro model — highest-quality reasoning, used for jira_read_video.</summary>
         internal const string ProModel = "gemini-3.1-pro-preview";
@@ -115,21 +135,33 @@ namespace GTA.Tools
                     return await resp.Content.ReadAsStringAsync();
                 }, $"poll-{poll}", log);
 
-                string state = JsonNode.Parse(json)!["state"]!.GetValue<string>();
+                JsonNode? node  = JsonNode.Parse(json);
+                string    state = node?["state"]?.GetValue<string>() ?? "UNKNOWN";
                 log?.Invoke($"    Poll #{poll} : state = {state}");
 
                 if (state == "ACTIVE") return;
-                if (state == "FAILED") throw new Exception("Gemini File API reported FAILED state for the uploaded video.");
+                if (state == "FAILED")
+                {
+                    string? errCode = node?["error"]?["code"]?.ToString();
+                    string? errMsg  = node?["error"]?["message"]?.GetValue<string>();
+                    string detail = !string.IsNullOrWhiteSpace(errMsg)
+                        ? (string.IsNullOrWhiteSpace(errCode) ? $" ({errMsg})" : $" (code {errCode}: {errMsg})")
+                        : "";
+                    throw new GeminiFileProcessingFailedException(
+                        $"Gemini File API reported FAILED state for the uploaded video{detail}.",
+                        errCode, errMsg);
+                }
 
                 if (DateTime.UtcNow >= deadline)
                     throw new TimeoutException(
                         $"Gemini File API did not reach ACTIVE state within {maxWaitMs / 1000} second(s).");
 
-                await Task.Delay(5_000);
+                int delayMs = poll switch { 1 => 1_000, 2 => 2_000, 3 => 3_000, _ => 5_000 };
+                await Task.Delay(delayMs);
             }
         }
 
-        internal static async Task<string?> AskAsync(
+        internal static Task<string?> AskAsync(
             string          fileUri,
             string          mimeType,
             string          prompt,
@@ -137,18 +169,48 @@ namespace GTA.Tools
             string          apiKey,
             Action<string>? log = null)
         {
-            using HttpClient apiHttp = BuildClient(TimeSpan.FromMinutes(3));
-
+            string interMime = mimeType == "video/quicktime" ? "video/mov" : mimeType;
             // Per Gemini docs, place the text part AFTER the video part in the input array.
             string body = System.Text.Json.JsonSerializer.Serialize(new
             {
                 model,
                 input = new object[]
                 {
-                    new { type = "video", uri = fileUri, mime_type = mimeType },
+                    new { type = "video", uri = fileUri, mime_type = interMime },
                     new { type = "text",  text = prompt }
                 }
             });
+            return PostInteractionAsync(body, "interactions", apiKey, log);
+        }
+
+        internal static Task<string?> AskInlineAsync(
+            byte[]          videoBytes,
+            string          mimeType,
+            string          prompt,
+            string          model,
+            string          apiKey,
+            Action<string>? log = null)
+        {
+            string interMime = mimeType == "video/quicktime" ? "video/mov" : mimeType;
+            string body = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                model,
+                input = new object[]
+                {
+                    new { type = "video", data = Convert.ToBase64String(videoBytes), mime_type = interMime },
+                    new { type = "text",  text = prompt }
+                }
+            });
+            return PostInteractionAsync(body, "interactions-inline", apiKey, log);
+        }
+
+        private static async Task<string?> PostInteractionAsync(
+            string          body,
+            string          opName,
+            string          apiKey,
+            Action<string>? log)
+        {
+            using HttpClient apiHttp = BuildClient(TimeSpan.FromMinutes(3));
 
             string respJson = await RetryAsync(async () =>
             {
@@ -160,9 +222,9 @@ namespace GTA.Tools
                 string rb = await resp.Content.ReadAsStringAsync();
                 if (!resp.IsSuccessStatusCode)
                     throw new HttpRequestException(
-                        $"HTTP {(int)resp.StatusCode} on interactions: {rb[..Math.Min(400, rb.Length)]}");
+                        $"HTTP {(int)resp.StatusCode} on {opName}: {rb[..Math.Min(400, rb.Length)]}");
                 return rb;
-            }, "interactions", log);
+            }, opName, log);
 
             var node = JsonNode.Parse(respJson);
 
