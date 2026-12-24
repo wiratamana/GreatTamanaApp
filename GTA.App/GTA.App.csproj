@@ -63,6 +63,7 @@
     <ProjectReference Include="..\GTA.Core\GTA.Core.csproj" />
     <ProjectReference Include="..\GTA.Builder\GTA.Builder.csproj" />
     <ProjectReference Include="..\GTA.Tools\GTA.Tools.csproj" />
+    <ProjectReference Include="..\GTA.Gemini.ImageGen\GTA.Gemini.ImageGen.csproj" />
   </ItemGroup>
 
   <ItemGroup>

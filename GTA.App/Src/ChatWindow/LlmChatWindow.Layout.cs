@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using GTA.Tools;
 using GTA.Core;
+using GTA.Gemini.ImageGen;
 
 namespace GTA.App;
 
@@ -72,6 +73,22 @@ public partial class LlmChatWindow
         taskBtn.Click += (_, _) => OpenTaskBuilderWindow();
         DockPanel.SetDock(taskBtn, Dock.Top);
         sidebar.Children.Add(taskBtn);
+
+        var generateImageBtn = new Button
+        {
+            Content                    = "🎨  Generate Image",
+            HorizontalAlignment        = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            FontSize                   = 13,
+            FontWeight                 = FontWeight.SemiBold,
+            Padding                    = new Thickness(0, 10, 0, 10),
+            Margin                     = new Thickness(12, 0, 12, 12),
+        };
+        UiTheme.StyleButton(generateImageBtn, new SolidColorBrush(Color.FromRgb(138, 86, 214)), Brushes.White);
+        ToolTip.SetTip(generateImageBtn, "Open Gemini Image Generator (nano banana 3, 1x1, in-memory WebP)");
+        generateImageBtn.Click += (_, _) => new ImageGenWindow().Show();
+        DockPanel.SetDock(generateImageBtn, Dock.Top);
+        sidebar.Children.Add(generateImageBtn);
 #if CO_WORKER_USE // Settings (encrypted credentials): co-worker build only
         var settingsBtn = new Button
         {
